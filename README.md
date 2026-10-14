@@ -146,6 +146,13 @@ See [docs/uninstall.md](docs/uninstall.md).
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, code and the code of conduct
   ([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)).
 
+## Community
+
+Diarchy is built by [Agentic Engineering](https://agenticengineering.agency). Follow the work here:
+
+- LinkedIn: [Agentic Engineering](https://www.linkedin.com/company/agentic-engineering-co)
+- GitHub: [Agentic-Engineering-Agency](https://github.com/Agentic-Engineering-Agency)
+
 ## Credits and license
 
 Diarchy builds on [Lan Mouse](https://github.com/feschber/lan-mouse), [Sunshine](https://github.com/LizardByte/Sunshine),
