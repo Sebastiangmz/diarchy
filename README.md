@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/13ec6116-87d8-4d8c-829c-4990e3447503
 
 The film is 90 seconds, with English narration and captions on screen. The narration is an AI voice. It shows what
 Diarchy does and what we measured on one pair of test machines. This player uses a small copy (9 MB). Watch the
-[full-quality version](https://agentic-engineering-agency.github.io/diarchy/) (24 MB) on the film page.
+[full-quality version](https://sebastiangmz.github.io/diarchy/) (24 MB) on the film page.
 
 ## What it does
 
@@ -57,7 +57,7 @@ never runs commands as root. When a step needs root, it shows the command for yo
 The app is ad-hoc signed and not notarized. There is no paid Apple Developer account behind it. macOS will warn you
 the first time you open it.
 
-1. Download the latest zip and `SHA256SUMS` from the [Releases](https://github.com/Agentic-Engineering-Agency/diarchy/releases) page.
+1. Download the latest zip and `SHA256SUMS` from the [Releases](https://github.com/Sebastiangmz/diarchy/releases) page.
 2. Check the file: `shasum -a 256 -c SHA256SUMS`.
 3. Open the zip in Finder. Drag `Diarchy.app` to the Applications folder in Finder.
 4. Open `Diarchy.app`. macOS refuses the first time. Open System Settings > Privacy & Security, find the message
