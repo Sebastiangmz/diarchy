@@ -51,6 +51,11 @@ class DisplayCommandTests(unittest.TestCase):
         env_file: str | None = None,
         mode: str = "lua",
         remove_reply: str | None = None,
+        headless_mode: str | None = "1920x1080@75",
+        create_reply: str | None = None,
+        output_already_gone: bool = False,
+        journal: list[dict[str, object]] | None = None,
+        timeout: float = 30,  # a bound for hangs: each case spawns many processes on a shared machine
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         self.assertTrue(SCRIPT.exists(), "host/diarchy-display must exist")
 
@@ -77,6 +82,7 @@ class DisplayCommandTests(unittest.TestCase):
                     #!/usr/bin/env python3
                     import json
                     import os
+                    import re
                     import sys
                     from pathlib import Path
 
@@ -107,8 +113,23 @@ class DisplayCommandTests(unittest.TestCase):
                             log.write(json.dumps(args) + "\\n")
                         verb = args[0]
                         is_lua = len(args) > 1 and args[1].startswith("hl.dsp.")
+                        move = re.search(r'move\\(\\{ workspace = "(\\d+)", monitor = "([^"]+)"', args[-1])
+
+                        def save():
+                            Path(os.environ["FAKE_HYPR_STATE"]).write_text(json.dumps(state))
+
+                        def drop(name):
+                            state["monitors"] = [m for m in state["monitors"] if m["name"] != name]
+                            save()
+
                         if verb == "output":
-                            if args[1] == "remove" and "FAKE_REMOVE_REPLY" in os.environ:
+                            if args[1] == "create" and "FAKE_CREATE_REPLY" in os.environ:
+                                state["monitors"].append({"name": args[3]})
+                                save()
+                                print(os.environ["FAKE_CREATE_REPLY"])
+                            elif args[1] == "remove" and "FAKE_REMOVE_REPLY" in os.environ:
+                                if os.environ.get("FAKE_OUTPUT_GONE"):
+                                    drop(args[2])
                                 print(os.environ["FAKE_REMOVE_REPLY"])
                             else:
                                 print("ok")
@@ -116,6 +137,11 @@ class DisplayCommandTests(unittest.TestCase):
                             print("error: boom")
                         elif mode == "lua":
                             if verb == "eval" or (verb == "dispatch" and is_lua):
+                                if move:
+                                    for workspace in state["workspaces"]:
+                                        if workspace["id"] == int(move[1]):
+                                            workspace["monitor"] = move[2]
+                                    save()
                                 print("ok")
                             elif verb == "keyword":
                                 print("keyword can't work with non-legacy parsers. Use eval.")
@@ -147,6 +173,13 @@ class DisplayCommandTests(unittest.TestCase):
                     attempt_path.write_text(str(attempt + 1))
                     with Path(os.environ["FAKE_HYPR_LOG"]).open("a") as log:
                         log.write(json.dumps(["socat"]) + "\\n")
+                    import time
+                    deadline = time.monotonic() + 10
+                    log_path = Path(os.environ["FAKE_HYPR_LOG"])
+                    while entry.get("until") and log_path.read_text().count(entry["until"]) < entry.get("times", 1):
+                        if time.monotonic() > deadline:
+                            raise SystemExit(99)
+                        time.sleep(0.02)
                     event = entry.get("event")
                     if event:
                         state_path = Path(os.environ["FAKE_HYPR_STATE"])
@@ -164,6 +197,40 @@ class DisplayCommandTests(unittest.TestCase):
                 )
             )
             fake_socat.chmod(0o755)
+            fake_journalctl = temp / "journalctl"
+            fake_journalctl.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import json
+                    import os
+                    import sys
+                    import time
+                    from pathlib import Path
+
+                    with Path(os.environ["FAKE_JOURNAL_LOG"]).open("a") as log:
+                        log.write(" ".join(sys.argv[1:]) + "\\n")
+                    commands = Path(os.environ["FAKE_HYPR_LOG"])
+                    for step in json.loads(os.environ["FAKE_JOURNAL"]):
+                        deadline = time.monotonic() + 10
+                        while "wait" in step and not (
+                            commands.exists() and commands.read_text().count(step["wait"]) >= step.get("times", 1)
+                        ):
+                            if time.monotonic() > deadline:
+                                raise SystemExit(1)
+                            time.sleep(0.02)
+                        if "workspaces" in step:
+                            path = Path(os.environ["FAKE_HYPR_STATE"])
+                            state = json.loads(path.read_text())
+                            state["workspaces"] = step["workspaces"]
+                            path.write_text(json.dumps(state))
+                        if "line" in step:
+                            print(step["line"], flush=True)
+                    time.sleep(30)
+                    """
+                )
+            )
+            fake_journalctl.chmod(0o755)
             fake_systemctl.write_text(
                 "#!/usr/bin/env bash\n"
                 'printf "%s\\n" "$*" >>"$FAKE_SYSTEMCTL_LOG"\n'
@@ -198,8 +265,19 @@ class DisplayCommandTests(unittest.TestCase):
                 "FAKE_HYPR_MODE": mode,
                 "DIARCHY_DISPLAY_ENV": str(temp / "display.env"),
                 "HEADLESS_OUTPUT": "DIARCHY",
-                "HEADLESS_MODE": "1920x1080@75",
+                "JOURNALCTL_BIN": str(fake_journalctl),
+                "FAKE_JOURNAL": json.dumps(journal or []),
+                "FAKE_JOURNAL_LOG": str(temp / "journal.log"),
             }
+            env.pop("HEADLESS_SCALE", None)
+            if headless_mode is None:
+                env.pop("HEADLESS_MODE", None)
+            else:
+                env["HEADLESS_MODE"] = headless_mode
+            if create_reply is not None:
+                env["FAKE_CREATE_REPLY"] = create_reply
+            if output_already_gone:
+                env["FAKE_OUTPUT_GONE"] = "1"
             if remove_reply is not None:
                 env["FAKE_REMOVE_REPLY"] = remove_reply
             if physical is None:
@@ -227,7 +305,10 @@ class DisplayCommandTests(unittest.TestCase):
                 text=True,
                 capture_output=True,
                 check=False,
-                timeout=3,
+                timeout=timeout,
+            )
+            self.journal_calls = (
+                (temp / "journal.log").read_text().splitlines() if (temp / "journal.log").exists() else []
             )
             commands = []
             if log_path.exists():
@@ -727,6 +808,198 @@ class DisplayCommandTests(unittest.TestCase):
                     )
                     self.assertEqual(result.stdout, "")
                     self.assertEqual(commands, [])
+
+    # --- the virtual display ------------------------------------------------------------------------------------
+
+    VIRTUAL_ENV = "PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=2560x1664@60\nHEADLESS_SCALE=1.6\n"
+    PANEL = {"name": "eDP-1", "disabled": False, "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 1.25,
+             "activeWorkspace": {"id": 1}}
+    VIRTUAL = {"name": "DIARCHY", "disabled": False, "width": 2560, "height": 1664, "refreshRate": 60.0,
+               "x": 1536, "y": 0, "scale": 1.6, "activeWorkspace": {"id": 2}}
+
+    @staticmethod
+    def rule(position: str, mode: str = "2560x1664@60", scale: str = "1.6") -> list[str]:
+        return ["eval", f'hl.monitor({{ output = "DIARCHY", mode = "{mode}", position = "{position}", '
+                        f'scale = {scale} }})']
+
+    def virtual(self, action: str = "reconcile", **kwargs: object):
+        kwargs.setdefault("env_file", self.VIRTUAL_ENV)
+        return self.run_display(action, physical=None, headless_mode=None, **kwargs)  # type: ignore[arg-type]
+
+    def test_virtual_captures_the_headless_output_next_to_the_enabled_panel(self) -> None:
+        result, commands = self.virtual(
+            monitors=[self.PANEL],
+            workspaces=[{"id": 1, "monitor": "eDP-1", "windows": 0}, {"id": 2, "monitor": "eDP-1", "windows": 3}],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "DIARCHY")
+        self.assertEqual(commands, [
+            ["output", "create", "headless", "DIARCHY"], self.rule("1536x0"),
+            lua_move(1, "DIARCHY"), lua_move(2, "DIARCHY"), lua_focus(2),
+        ])
+
+    def test_virtual_is_placed_right_of_every_physical_monitor(self) -> None:
+        monitors = [
+            self.PANEL,
+            {"name": "DP-1", "width": 2560, "height": 1440, "x": 1536, "y": 0, "scale": 1.0, "transform": 1},
+            {"name": "DP-2", "width": 3840, "height": 2160, "x": 9000, "y": 0, "scale": 2.0, "disabled": True},
+        ]
+        result, commands = self.virtual(monitors=monitors)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.rule("2976x0"), commands)
+
+    def test_virtual_rule_uses_legacy_syntax_on_a_legacy_config(self) -> None:
+        result, commands = self.virtual(monitors=[self.PANEL], mode="legacy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["keyword", "monitor", "DIARCHY,2560x1664@60,1536x0,1.6"], commands)
+
+    def test_repeating_virtual_changes_nothing_and_leaves_the_panels_new_workspace(self) -> None:
+        result, commands = self.virtual(
+            monitors=[self.PANEL, self.VIRTUAL],
+            workspaces=[{"id": 1, "monitor": "eDP-1", "windows": 0}, {"id": 2, "monitor": "DIARCHY", "windows": 3}],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [])
+
+    def test_virtual_output_with_an_old_scale_or_position_is_repaired_in_place(self) -> None:
+        for change in ({"scale": 1.0}, {"x": 0}, {"width": 1920}):
+            with self.subTest(change=change):
+                result, commands = self.virtual(monitors=[self.PANEL, self.VIRTUAL | change])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(commands, [self.rule("1536x0")])
+
+    def test_invalid_headless_settings_in_the_env_file_fall_back_to_the_defaults(self) -> None:
+        result, commands = self.virtual(
+            monitors=[self.PANEL],
+            env_file='PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=1x1@1"; os.exit()\nHEADLESS_SCALE=3\n',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.rule("1536x0", "1920x1080@75", "1"), commands)
+
+    def test_status_with_virtual_names_the_headless_output_although_the_panel_is_enabled(self) -> None:
+        result, commands = self.virtual("status", monitors=[self.PANEL])
+        self.assertEqual(result.stdout.splitlines()[0], "DIARCHY")
+        self.assertIn("created at stream start", result.stdout)
+        self.assertEqual(commands, [])
+
+    def test_restore_gives_the_virtual_workspaces_back_and_shows_the_one_in_use(self) -> None:
+        result, commands = self.virtual(
+            "restore",
+            monitors=[self.PANEL, self.VIRTUAL],
+            workspaces=[{"id": 4, "monitor": "DIARCHY", "windows": 1}, {"id": 2, "monitor": "DIARCHY", "windows": 3}],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "eDP-1")
+        self.assertEqual(commands, [
+            lua_move(4, "eDP-1"), lua_move(2, "eDP-1"), lua_focus(2), ["output", "remove", "DIARCHY"],
+        ])
+
+    def test_leaving_virtual_for_auto_repairs_stranded_windows(self) -> None:
+        result, commands = self.virtual(
+            monitors=[self.PANEL, self.VIRTUAL], workspaces=[{"id": 2, "monitor": "DIARCHY", "windows": 1}],
+            env_file="PHYSICAL_OUTPUT=auto\n",
+        )
+        self.assertEqual(result.stdout.strip(), "eDP-1")
+        self.assertEqual(commands, [lua_move(2, "eDP-1"), lua_focus(2), ["output", "remove", "DIARCHY"]])
+
+    def test_an_output_created_by_another_reconcile_is_used(self) -> None:
+        result, commands = self.virtual(monitors=[self.PANEL], create_reply="error: name taken")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.rule("1536x0"), commands)
+
+    def test_an_output_removed_by_another_restore_is_not_an_error(self) -> None:
+        result, _ = self.virtual(
+            "restore", monitors=[self.PANEL, self.VIRTUAL],
+            remove_reply="error: no such output", output_already_gone=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    # --- the virtual display while streaming: windows follow the client -------------------------------------------
+
+    AT_STREAM = [{"id": 2, "monitor": "DIARCHY", "windows": 3}]
+    RELEASE = [lua_move(2, "eDP-1"), lua_focus(2)]
+    CAPTURE = [lua_move(2, "DIARCHY"), lua_focus(2)]
+
+    @staticmethod
+    def sunshine(message: str) -> str:
+        return f"[2026-12-22 14:46:33.881]: Info: {message}"
+
+    def watch(self, journal: list[dict[str, object]], *, until: list[str], times: int = 1,
+              event: str = "", **kwargs: object):
+        """Runs `watch` with a scripted Sunshine journal. The Hyprland event stream ends (exit 23) after `event`,
+        which is sent once the command `until` was logged."""
+        kwargs.setdefault("monitors", [self.PANEL, self.VIRTUAL])
+        kwargs.setdefault("workspaces", self.AT_STREAM)
+        marker = json.dumps(until)
+        result, commands = self.virtual(
+            "watch", journal=journal,
+            socat_sequence=[{"until": marker, "event": event, "exit": 23}], **kwargs,
+        )
+        self.assertEqual(result.returncode, 23, result.stderr)
+        return [command for command in commands if command != ["socat"]]
+
+    def test_a_vanished_client_gets_the_windows_back_to_the_laptop_and_keeps_the_output(self) -> None:
+        for message in ("CLIENT DISCONNECTED", "198.51.100.7: Ping Timeout"):
+            with self.subTest(message=message):
+                commands = self.watch([{"line": self.sunshine(message)}], until=self.RELEASE[-1])
+                self.assertEqual(commands, self.RELEASE)
+        self.assertEqual(self.journal_calls, ["--user -u diarchy-sunshine.service -f -n 0 -o cat"])
+
+    def test_a_returning_client_gets_the_windows_again(self) -> None:
+        commands = self.watch(
+            [{"line": self.sunshine("CLIENT DISCONNECTED")},
+             {"wait": json.dumps(self.RELEASE[-1]), "line": self.sunshine("CLIENT CONNECTED")}],
+            until=self.CAPTURE[0],
+        )
+        self.assertEqual(commands, self.RELEASE + self.CAPTURE)
+
+    def test_a_sunshine_crash_returns_the_windows_also_after_its_restart(self) -> None:
+        release = json.dumps(self.RELEASE[-1])
+        result, commands = self.virtual(
+            "watch", monitors=[self.PANEL, self.VIRTUAL], workspaces=self.AT_STREAM,
+            journal=[
+                {"line": "diarchy-sunshine.service: Main process exited, code=dumped, status=11/SEGV"},
+                {"wait": release, "workspaces": self.AT_STREAM,  # ExecStartPre of the restart captures again
+                 "line": self.sunshine("Sunshine version: 2026.914.233613")},
+            ],
+            socat_sequence=[{"until": release, "times": 2, "exit": 23}],
+        )
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual([c for c in commands if c != ["socat"]], self.RELEASE + self.RELEASE)
+
+    def test_the_first_start_of_sunshine_moves_nothing(self) -> None:
+        commands = self.watch(
+            [{"line": self.sunshine("Sunshine version: 2026.914.233613")},
+             {"line": self.sunshine("CLIENT DISCONNECTED")}],
+            until=self.RELEASE[-1],
+        )
+        self.assertEqual(commands, self.RELEASE)
+
+    def test_a_monitor_change_does_not_take_the_windows_away_while_the_client_is_gone(self) -> None:
+        release = json.dumps(self.RELEASE[-1])
+        result, commands = self.virtual(
+            "watch", monitors=[self.PANEL, self.VIRTUAL], workspaces=self.AT_STREAM,
+            journal=[{"line": self.sunshine("CLIENT DISCONNECTED")}],
+            socat_sequence=[{"until": release, "event": "monitoradded>>HDMI-A-1", "exit": 23}],
+        )
+        self.assertEqual(result.returncode, 23, result.stderr)
+        moves = [command for command in commands if "workspace.move" in command[-1]]
+        self.assertEqual(moves[-1], lua_move(2, "eDP-1"))
+
+    def test_watch_ignores_events_about_its_own_output(self) -> None:
+        for event in ("monitorremoved>>DIARCHY", "monitorremovedv2>>1,DIARCHY,", "monitoradded>>DIARCHY"):
+            with self.subTest(event=event):
+                result, commands = self.virtual(
+                    "watch", monitors=[self.PANEL, self.VIRTUAL],
+                    socat_sequence=[{"event": event, "exit": 23}],
+                )
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual([c for c in commands if c != ["socat"]], [])
+
+    def test_watch_of_a_physical_output_does_not_follow_sunshine(self) -> None:
+        result, _ = self.run_display("watch", monitors=[{"name": "eDP-1", "disabled": False}], socat_exit=23)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(self.journal_calls, [])
 
 
 if __name__ == "__main__":
