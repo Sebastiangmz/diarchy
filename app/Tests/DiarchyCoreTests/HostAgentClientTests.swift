@@ -119,6 +119,18 @@ import Testing
         "192.0.2.999", "abc", "192.0.2", "192.0.2.5.6", "192.0.2.05", "", "192.0.2.5; id", "::1", "1.2.3.-4",
     ]
 
+    @Test(arguments: [
+        ("", String?.none), (#","warning":null"#, nil), (#","warning":"Frame capture failed""#, "Frame capture failed"),
+    ])
+    func streamStartReadsTheHostsWarningWhenItHasOne(field: String, warning: String?) async throws {
+        let runner = FakeCommandRunner()
+        let envelope = String(Fixtures.streamStart.dropLast()) + field + "}\n"
+        runner.when({ _ in true }, return: .success(CommandResult(exitCode: 0, stdout: envelope)))
+        let result = try await HostAgentClient(runner: runner, paths: Self.paths)
+            .streamStart(StreamStartOptions(output: "auto"))
+        #expect(result.warning == warning)
+    }
+
     @Test(arguments: badIPs)
     func malformedControllerIPOmitsTheFlag(_ ip: String) async throws {
         let (client, runner) = fixture(Fixtures.probeFull)

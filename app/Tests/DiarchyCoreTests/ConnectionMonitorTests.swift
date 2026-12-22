@@ -75,7 +75,7 @@ private struct Rig {
     }
 }
 
-private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-lan-learn"]
+private let repair = ["diarchy-link reconnect", "diarchy-ssh --reset", "diarchy-lan-learn"]
 /// What moves the shared connection and the link to new addresses.
 private let relink = ["diarchy-ssh --reset", "diarchy-link reconnect"]
 
@@ -207,12 +207,28 @@ private let relink = ["diarchy-ssh --reset", "diarchy-link reconnect"]
         await rig.endNap()
         _ = await rig.nextRecovery()  // the learning's
         _ = await rig.nextRecovery()  // the repair's
-        let learned = ["diarchy-lan-learn", "diarchy-kvm-configure"]
-        #expect(rig.runner.labels == learned + repair + ["diarchy-kvm-configure"])
+        let held = ["diarchy-lan-learn", "diarchy-kvm-configure", "diarchy-link reconnect", "diarchy-lan-learn",
+            "diarchy-kvm-configure"]
+        #expect(rig.runner.labels == held)
         await rig.connection.release()
         await rig.monitor.settled()
-        // Both changes are served by one reset and reconnect.
-        #expect(rig.runner.labels == learned + repair + ["diarchy-kvm-configure"] + relink)
+        // Everything that waited is served by one reset and reconnect.
+        #expect(rig.runner.labels == held + relink)
+    }
+
+    @Test func aNetworkEventReconnectsTheLinkButDoesNotDropTheConnectionUnderARunningOperation() async {
+        let rig = Rig()
+        let parked = OneShot()
+        await rig.connection.observeWaiting { parked.fire() }
+        await rig.connection.hold()
+        await rig.monitor.didWake()
+        await rig.endNap()
+        _ = await rig.nextRecovery()
+        await parked.wait()
+        #expect(rig.runner.labels == ["diarchy-link reconnect", "diarchy-lan-learn"])
+        await rig.connection.release()
+        await rig.monitor.settled()
+        #expect(rig.runner.labels == ["diarchy-link reconnect", "diarchy-lan-learn", "diarchy-ssh --reset"])
     }
 
     @Test(arguments: [ok("changed=0\n"), ok(stderr: "diarchy-lan-learn: could not ask the host\n", exit: 1)])

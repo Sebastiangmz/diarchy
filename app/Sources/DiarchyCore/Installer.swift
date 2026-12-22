@@ -52,15 +52,16 @@ public struct Installer: Sendable {
 
     // MARK: Mac
 
-    /// Runs `client/install-lan-mouse.sh`, `client/install-clipboard-file-transfer.sh` and, with `includeStreaming`,
-    /// `client/install.sh`, stopping at the first failure. The scripts are executed directly so their shebang picks the
+    /// Runs `client/install-lan-mouse.sh`, `client/install-clipboard-file-transfer.sh` and, with `includeStreaming`
+    /// or when streaming is already installed, `client/install.sh`, stopping at the first failure. The scripts are executed directly so their shebang picks the
     /// interpreter (`/bin/bash` on macOS is 3.2). Every output line goes to `onLine`, after a `==> <script>` header.
     public func installMac(
         includeStreaming: Bool, onLine: @escaping @Sendable (String) -> Void
     ) async throws(InstallerError) {
         guard paths.payload != nil else { throw .noPayload }
         var names = ["install-lan-mouse.sh", "install-clipboard-file-transfer.sh"]
-        if includeStreaming { names.append("install.sh") }
+        // Streaming that is already here has to stay in step with the rest.
+        if includeStreaming || paths.streamingInstalled { names.append("install.sh") }
         let scripts = names.compactMap { name in paths.payloadPath("client/\(name)").map { (name: name, path: $0) } }
 
         // Nothing runs when any script is unusable: a half-installed Mac is worse than a clear message.

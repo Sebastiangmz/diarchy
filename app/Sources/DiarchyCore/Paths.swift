@@ -39,6 +39,14 @@ public struct Paths: Sendable {
         FileManager.default.isExecutableFile(atPath: moonlightExecutable)
     }
 
+    /// Some part of streaming was installed on this Mac, so an install has to bring it up to date.
+    public var streamingInstalled: Bool {
+        moonlightInstalled || FileManager.default.fileExists(atPath: localBin("diarchy-stream"))
+    }
+
+    /// The `diarchy-config.sh` every installed script loads the configuration with.
+    public var installedConfigLoader: URL { URL(fileURLWithPath: localBin("diarchy-config.sh")) }
+
     public var configURL: URL {
         ConfigStore.defaultURL(environment: ProcessInfo.processInfo.environment, home: home)
     }

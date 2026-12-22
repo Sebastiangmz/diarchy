@@ -80,4 +80,17 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
     @Test func anEmptyErrorIsNoError() {
         #expect(StatusLine.make(config: config, checklist: checklist(), mode: .off, error: "") == "Disconnected")
     }
+
+    @Test func aWarningIsShownInsteadOfTheModeAndAnErrorComesFirst() {
+        let config = DiarchyConfig(sshUser: "omarchy")
+        let warned = StatusLine.make(
+            config: config, checklist: nil, mode: .streaming, error: nil, warning: "Wrong monitor")
+        #expect(warned == "Warning: Wrong monitor")
+        #expect(
+            StatusLine.tone(config: config, checklist: nil, mode: .streaming, error: nil, warning: "Wrong monitor")
+                == .attention)
+        #expect(
+            StatusLine.make(config: config, checklist: nil, mode: .streaming, error: "boom", warning: "Wrong monitor")
+                == "Error: boom")
+    }
 }

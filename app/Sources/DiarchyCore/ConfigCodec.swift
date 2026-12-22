@@ -146,6 +146,9 @@ public enum ConfigCodec {
         return out
     }
 
+    /// Every key `render` writes.
+    static var keys: [String] { ConfigKey.allCases.map(\.rawValue) }
+
     private static func isKeyByte(_ byte: UInt8) -> Bool {
         (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
             || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
