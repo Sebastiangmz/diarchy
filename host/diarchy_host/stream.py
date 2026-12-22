@@ -136,16 +136,18 @@ def pair(args: list[str]) -> dict:
 
 DEFAULT_PROBE_ADDR = "127.0.0.1:47984"
 DEFAULT_READY_TIMEOUT = "8"
+DEFAULT_CHECK_TIMEOUT = "3"  # how long the log of a fresh Sunshine may take to satisfy the check
 
 
-def _readiness_config() -> tuple[str, int, float]:
+def _readiness_config() -> tuple[str, int, float, float]:
     address = os.environ.get("DIARCHY_SUNSHINE_PROBE_ADDR") or DEFAULT_PROBE_ADDR
     host, _, port = address.rpartition(":")
     try:
         timeout = float(os.environ.get("DIARCHY_SUNSHINE_READY_TIMEOUT") or DEFAULT_READY_TIMEOUT)
+        check_timeout = float(os.environ.get("DIARCHY_SUNSHINE_CHECK_TIMEOUT") or DEFAULT_CHECK_TIMEOUT)
         if not host:
             raise ValueError(address)
-        return host, int(port), max(0.0, timeout)
+        return host, int(port), max(0.0, timeout), max(0.0, check_timeout)
     except ValueError as error:
         raise AgentError("usage", "invalid Sunshine readiness configuration") from error
 
@@ -290,7 +292,7 @@ def _start(options: Options) -> dict:
     sunshine = common.home() / ".local/bin/sunshine"
     if not sunshine.is_file() or not os.access(sunshine, os.X_OK):
         raise AgentError("not_installed", "Sunshine is not installed")
-    host, port, timeout = _readiness_config()
+    host, port, timeout, check_timeout = _readiness_config()
     common.require_hyprland_session()
     kvm_was_running = common.unit_running(common.UNIT_KVM)
     if kvm_was_running:
@@ -309,8 +311,8 @@ def _start(options: Options) -> dict:
     except BaseException:  # also an interrupted start must not leave windows on the headless output
         _roll_back_start(kvm_was_running)
         raise
-    encoder, codecs = _capabilities()
-    return {"service_active": True, "encoder": encoder, "codecs": codecs, "output": output}
+    encoder, codecs, warning = _logged_capabilities(check_timeout)
+    return {"service_active": True, "encoder": encoder, "codecs": codecs, "output": output, "warning": warning}
 
 
 def _start_units(action: str, *units: str) -> None:
@@ -347,18 +349,31 @@ def _stop() -> dict:
         outputs.restore_display()
     return {"service_active": False, "encoder": None}
 
-def _capabilities() -> tuple[str, list[str]]:
-    """The hardware encoder and codecs in the log of Sunshine's current invocation."""
+def _capabilities() -> tuple[str, list[str], str | None]:
+    """The hardware encoder and codecs in the log of Sunshine's current invocation, and why the check of that log
+    failed (`None` when it passed)."""
     checker = common.resolve_bin("DIARCHY_SUNSHINE_CHECK_BIN",
                                  str(common.home() / ".local/bin/diarchy-check-sunshine-service"))
     try:
         result = common.run([checker, "--capabilities"])
-    except AgentError:
-        return "unknown", []
+    except AgentError as error:
+        return "unknown", [], error.message
     words = result.stdout.split()
-    if result.returncode != 0 or not words or words[0] not in ("nvenc", "vaapi"):
-        return "unknown", []
-    return words[0], [codec for codec in words[1:] if codec in CODECS]
+    if result.returncode == 0 and words and words[0] in ("nvenc", "vaapi"):
+        return words[0], [codec for codec in words[1:] if codec in CODECS], None
+    lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+    failed = [line.removeprefix("[fail] ") for line in lines if line.startswith("[fail] ")]
+    return "unknown", [], (failed or lines or ["Sunshine's capture and encoder check failed"])[-1]
+
+
+def _logged_capabilities(timeout: float) -> tuple[str, list[str], str | None]:
+    """`_capabilities` of a fresh start: journald may still be writing the lines, so a failure is asked again."""
+    deadline = time.monotonic() + timeout
+    while True:
+        found = _capabilities()
+        if found[2] is None or time.monotonic() >= deadline:
+            return found
+        time.sleep(0.2)
 
 
 def _status() -> dict:
