@@ -2,8 +2,9 @@ import Foundation
 
 extension DiarchyConfig {
     /// The configuration after the Settings window saved `draft`: the draft wins on every field the window edits
-    /// (user, hosts, SSH port and identity, KVM side, stream resolution, FPS and overlay). `hostFingerprint` (written
-    /// by pairing) and `hostKeyAlias` (not editable) stay as they are on the receiver, so saving never forgets them.
+    /// (user, hosts, SSH port and identity, KVM side, the stream settings and the clipboard and files link).
+    /// `hostFingerprint` (written by pairing) and `hostKeyAlias` (not editable) stay as they are on the receiver, so
+    /// saving never forgets them.
     public func applyingSettings(from draft: DiarchyConfig) -> DiarchyConfig {
         var merged = self
         merged.sshUser = draft.sshUser
@@ -16,6 +17,10 @@ extension DiarchyConfig {
         merged.streamFPS = draft.streamFPS
         merged.streamOverlay = draft.streamOverlay
         merged.streamOutput = draft.streamOutput
+        merged.streamDisplay = draft.streamDisplay
+        merged.streamAudio = draft.streamAudio
+        merged.streamCodec = draft.streamCodec
+        merged.linkEnabled = draft.linkEnabled
         return merged
     }
 }

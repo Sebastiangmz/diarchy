@@ -63,6 +63,10 @@ private func sampleConfig() -> DiarchyConfig {
             DIARCHY_STREAM_FPS=60
             DIARCHY_STREAM_OVERLAY=0
             DIARCHY_STREAM_OUTPUT=auto
+            DIARCHY_STREAM_DISPLAY=fullscreen
+            DIARCHY_STREAM_AUDIO=1
+            DIARCHY_STREAM_CODEC=auto
+            DIARCHY_LINK=1
 
             """
             #expect(try Data(contentsOf: url) == Data(expected.utf8))

@@ -15,6 +15,10 @@ private func onDisk() -> DiarchyConfig {
     config.streamFPS = 120
     config.streamOverlay = true
     config.streamOutput = "eDP-1"
+    config.streamDisplay = .borderless
+    config.streamAudio = false
+    config.streamCodec = .hevc
+    config.linkEnabled = false
     return config
 }
 
@@ -28,6 +32,10 @@ private func draft() -> DiarchyConfig {
     config.streamFPS = 30
     config.streamOverlay = false
     config.streamOutput = "DP-1"
+    config.streamDisplay = .windowed
+    config.streamAudio = true
+    config.streamCodec = .av1
+    config.linkEnabled = true
     return config
 }
 
@@ -46,6 +54,10 @@ private func draft() -> DiarchyConfig {
         #expect(merged.streamFPS == 30)
         #expect(merged.streamOverlay == false)
         #expect(merged.streamOutput == "DP-1")
+        #expect(merged.streamDisplay == .windowed)
+        #expect(merged.streamAudio == true)
+        #expect(merged.streamCodec == .av1)
+        #expect(merged.linkEnabled == true)
     }
 
     @Test func theHostFingerprintAndKeyAliasComeFromTheReceiver() {
