@@ -234,9 +234,9 @@ final class AppModel {
         guard !modeRefreshing, loadedConfig != nil else { return }
         modeRefreshing = true
         defer { modeRefreshing = false }
-        async let link: Void = refreshLink()
+        async let linkRead: Void = refreshLink()
         await backend.refreshMode(configured: true)
-        await link
+        await linkRead
     }
 
     // MARK: Link
