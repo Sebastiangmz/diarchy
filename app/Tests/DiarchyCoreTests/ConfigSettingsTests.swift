@@ -22,7 +22,8 @@ private func onDisk() -> DiarchyConfig {
     return config
 }
 
-/// What the window holds: every editable field different, and the two hidden ones at their blank defaults.
+/// What the window holds: every editable field different, the two hidden ones at their blank defaults, and a link
+/// switch that is older than the one on disk (the switch lives in the menu, not in the window).
 private func draft() -> DiarchyConfig {
     var config = DiarchyConfig(sshUser: "other", lanHost: "192.0.2.77", tailscaleHost: "")
     config.sshPort = 22
@@ -57,7 +58,16 @@ private func draft() -> DiarchyConfig {
         #expect(merged.streamDisplay == .windowed)
         #expect(merged.streamAudio == true)
         #expect(merged.streamCodec == .av1)
-        #expect(merged.linkEnabled == true)
+    }
+
+    @Test func savingAnOlderDraftDoesNotSwitchTheLinkBack() throws {
+        try withTempDir { root in
+            let store = ConfigStore(url: root.appendingPathComponent("diarchy.conf"))
+            try store.save(onDisk())
+            let saved = try store.saveSettings(draft())
+            #expect(saved.linkEnabled == false)
+            #expect(try store.load()?.linkEnabled == false)
+        }
     }
 
     @Test func theHostFingerprintAndKeyAliasComeFromTheReceiver() {
