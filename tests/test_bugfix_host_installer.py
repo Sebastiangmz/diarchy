@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
@@ -91,8 +92,9 @@ class InstallerCase(AgentCase):
         path.write_text(text)
         path.chmod(0o755)
 
-    def systemctl(self, active: tuple[str, ...] = (), fail: tuple[str, ...] = ()) -> None:
-        """A stateful `systemctl --user` that handles several units per call. `fail` holds "<verb> <unit>" pairs."""
+    def systemctl(self, active: tuple[str, ...] = (), fail: tuple[str, ...] = (), on: str = "", then: str = "") -> None:
+        """A stateful `systemctl --user` that handles several units per call. `fail` holds "<verb> <unit>" pairs.
+        `then` runs in the fake after the call that starts with `on` took effect; its parent is the installer."""
         state = self.root / "state"
         shutil.rmtree(state, ignore_errors=True)
         state.mkdir()
@@ -112,6 +114,7 @@ class InstallerCase(AgentCase):
             '  stop) for unit in "${units[@]}"; do rm -f "$state/$unit"; done;;\n'
             '  is-active) for unit in "${units[@]}"; do [[ -n $unit ]] && [[ -e $state/$unit ]] && exit 0; done; exit 3;;\n'
             'esac\n'
+            + (f'[[ "${{args[*]}}" == {on!r}* ]] && {{ {then}; }}\n' if on else "") +
             'exit 0\n',
         )
 
@@ -302,6 +305,49 @@ class UpgradeTests(InstallerCase):
         result = self.install()
         self.assertEqual(result.returncode, 1)
         self.assertIn("[fail] Refusing to replace unexpected path", result.stderr)
+
+
+class InterruptedInstallTests(InstallerCase):
+    """Whatever ends the installer, KVM comes back and no half-started stream unit stays."""
+
+    RESTART = "restart diarchy-display.service diarchy-sunshine.service"
+
+    def running(self) -> list[str]:
+        return sorted(path.name for path in (self.root / "state").iterdir())
+
+    def test_a_signal_while_the_stream_units_start_brings_kvm_back(self) -> None:
+        for signal_name in ("HUP", "INT", "TERM", "PIPE"):
+            with self.subTest(signal=signal_name):
+                self.systemctl(active=["diarchy-kvm.service"], on=self.RESTART, then=f"kill -{signal_name} $PPID")
+                self.assertNotEqual(self.install().returncode, 0)
+                self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_closed_pipe_brings_kvm_back_and_stops_the_stream_units(self) -> None:
+        gate, go = self.root / "at-gate", self.root / "go"
+        wait = f": >{str(gate)!r}; for i in {{1..200}}; do [[ -e {str(go)!r} ]] && break; /bin/sleep 0.05; done"
+        self.systemctl(active=["diarchy-kvm.service"], on="daemon-reload", then=wait)
+        process = subprocess.Popen(["bash", str(self.payload / "install.sh")], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 30
+        while not gate.exists():
+            self.assertLess(time.monotonic(), deadline, "the installer never reached daemon-reload")
+            time.sleep(0.02)
+        process.stdout.close()  # the ssh connection is gone
+        process.stderr.close()
+        go.write_text("")
+        self.assertNotEqual(process.wait(timeout=30), 0)
+        self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_failed_validation_stops_the_stream_units(self) -> None:
+        self.systemctl(active=["diarchy-kvm.service"])
+        self.assertEqual(self.install(FAKE_ENCODER_FAIL="1").returncode, 1)
+        self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_signal_during_the_download_leaves_no_partial_file(self) -> None:
+        self.script("tools/curl", 'while (( $# )); do [[ $1 == --output ]] && : >"$2"; shift; done\nkill -TERM $PPID\n')
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertEqual(list((self.root / "cache/diarchy").iterdir()), [])
 
 
 class OldVersionPruneTests(InstallerCase):
