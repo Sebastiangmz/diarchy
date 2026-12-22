@@ -46,6 +46,19 @@ private func waitUntilGone(_ pid: Int32, within seconds: TimeInterval = 5) async
     return true
 }
 
+/// A script that leaves a background job holding stdout and stderr, then runs `command` and exits. The pipes only
+/// reach EOF once the job is over, which it records in `ended` first: a run that returns before that file exists did
+/// not wait for the pipes, however slow the machine is.
+private func lingeringGrandchild(_ pidFile: URL, _ ended: URL, then command: String) -> String {
+    "(/bin/sleep 30; : > '\(ended.path)') & echo $! > '\(pidFile.path)'; \(command)"
+}
+
+/// The command's process group, grandchildren included. Guarded: group 0 or -1 would reach the test run itself.
+private func killGroup(of pid: Int32) {
+    let group = getpgid(pid)
+    if group > 1, group != getpgrp() { killpg(group, SIGKILL) }
+}
+
 private func readPid(_ url: URL) throws -> Int32 {
     let text = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
     return try #require(Int32(text))
@@ -112,15 +125,12 @@ private func readPid(_ url: URL) throws -> Int32 {
     @Test func leaderExitWithGrandchildHoldingPipesReturnsNormallyAndSparesTheGrandchild() async throws {
         try await withTempDirAsync { root in
             let pidFile = root.appendingPathComponent("grandchild.pid")
-            let started = Date()
-            // The background sleep inherits stdout/stderr, so the pipes never reach EOF while it lives.
-            let result = try await run(
-                "/bin/sh", ["-c", "/bin/sleep 30 & echo $! > '\(pidFile.path)'; echo hi"], timeout: 5)
-            let elapsed = Date().timeIntervalSince(started)
+            let ended = root.appendingPathComponent("grandchild.ended")
+            let result = try await run("/bin/sh", ["-c", lingeringGrandchild(pidFile, ended, then: "echo hi")], timeout: 5)
             let grandchild = try readPid(pidFile)
-            defer { Darwin.kill(grandchild, SIGKILL) }
+            defer { killGroup(of: grandchild) }
             #expect(result == CommandResult(exitCode: 0, stdout: "hi\n"))
-            #expect(elapsed < 4)
+            #expect(!FileManager.default.fileExists(atPath: ended.path), "the run waited for the grandchild")
             #expect(processExists(grandchild), "a daemon left behind by the command must not be killed")
         }
     }
@@ -128,18 +138,17 @@ private func readPid(_ url: URL) throws -> Int32 {
     @Test func runStreamingWithGrandchildHoldingPipesAlsoReturnsNormally() async throws {
         try await withTempDirAsync { root in
             let pidFile = root.appendingPathComponent("grandchild.pid")
+            let ended = root.appendingPathComponent("grandchild.ended")
             let box = LineBox()
-            let started = Date()
             let result = try await runner.runStreaming(
                 executable: "/bin/sh",
-                arguments: ["-c", "/bin/sleep 30 & echo $! > '\(pidFile.path)'; echo hi; echo oops 1>&2"],
+                arguments: ["-c", lingeringGrandchild(pidFile, ended, then: "echo hi; echo oops 1>&2")],
                 environment: nil, stdin: nil, timeout: 5, onLine: { box.append($0) })
-            let elapsed = Date().timeIntervalSince(started)
             let grandchild = try readPid(pidFile)
-            defer { Darwin.kill(grandchild, SIGKILL) }
+            defer { killGroup(of: grandchild) }
             #expect(result == CommandResult(exitCode: 0, stdout: "hi\n", stderr: "oops\n"))
             #expect(box.lines.sorted() == ["hi", "oops"])
-            #expect(elapsed < 4)
+            #expect(!FileManager.default.fileExists(atPath: ended.path), "the run waited for the grandchild")
             #expect(processExists(grandchild))
         }
     }
