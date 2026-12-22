@@ -240,8 +240,13 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         self.wl_paste = self._write_executable("wl-paste", "#!/usr/bin/env bash\nprintf 'host clipboard'\n")
         self.wl_copy = self._write_executable("wl-copy", "#!/usr/bin/env bash\ncat >/dev/null\n")
         self.rsync = self._write_executable("rsync", "#!/usr/bin/env bash\nexit 0\n")
-        self.pbcopy = self._write_executable("pbcopy", "#!/usr/bin/env bash\ncat >/dev/null\n")
-        self.pbpaste = self._write_executable("pbpaste", "#!/usr/bin/env bash\nprintf 'mac clipboard'\n")
+        # `open -g <app>` runs the File Portal app as a process whose command is its executable path.
+        os.mkfifo(self.tmpdir / "app.fifo")
+        self.open = self._write_executable(
+            "open",
+            "#!/usr/bin/env bash\n"
+            f"( exec -a \"$2/Contents/MacOS/diarchy-file-portal\" /bin/cat 0<>'{self.tmpdir}/app.fifo' >/dev/null 2>&1 ) &\n",
+        )
         self.notify_send = self._write_executable("notify-send", "#!/usr/bin/env bash\nexit 0\n")
         self.python_no_gi = self._write_executable(
             "python-no-gi",
@@ -466,8 +471,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             "SSH_BIN": str(self.ssh),
             "WL_PASTE_BIN": str(self.wl_paste),
             "WL_COPY_BIN": str(self.wl_copy),
-            "PBCOPY_BIN": str(self.pbcopy),
-            "PBPASTE_BIN": str(self.pbpaste),
+            "OPEN_BIN": str(self.open),
             "PYTHON_BIN": sys.executable,
             "SYSTEMCTL_BIN": str(self.systemctl),
             "NOTIFY_SEND_BIN": str(self.notify_send),
@@ -557,6 +561,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         exact_destinations = [
             bin_dir / "diarchy-clipboard-bridge",
             bin_dir / "diarchy-kvm",
+            bin_dir / "diarchy-link",
+            bin_dir / "diarchy-pasteboard",
             bin_dir / "diarchy-file",
             bin_dir / "diarchy-route.sh",
             bin_dir / "diarchy-config.sh",
@@ -719,6 +725,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         expected = {
             self.home / ".local/bin/diarchy-clipboard-bridge": CLIENT / "diarchy-clipboard-bridge",
             self.home / ".local/bin/diarchy-kvm": CLIENT / "diarchy-kvm",
+            self.home / ".local/bin/diarchy-link": CLIENT / "diarchy-link",
             self.home / ".local/bin/diarchy-file": CLIENT / "diarchy-file",
             self.home / ".local/bin/diarchy-route.sh": CLIENT / "diarchy-route.sh",
             self.home / ".local/bin/diarchy-config.sh": CLIENT / "diarchy-config.sh",
@@ -799,6 +806,82 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("[ok]") for line in result.stdout.splitlines() if line))
         self.assertEqual(self.tool_entries("ssh"), [])
 
+    def _link_env(self, home: Path) -> dict[str, str]:
+        bin_dir = home / ".local" / "bin"
+        return self._env(home) | {
+            "CLIPBOARD_BRIDGE_BIN": str(bin_dir / "diarchy-clipboard-bridge"),
+            "PASTEBOARD_BIN": str(bin_dir / "diarchy-pasteboard"),
+            "FILE_PORTAL_APP": str(home / "Applications" / "Diarchy File Portal.app"),
+            "FILE_PORTAL_RECEIVER_BIN": str(bin_dir / "diarchy-file-portal-receiver"),
+            "FILE_PORTAL_SENDER_BIN": str(bin_dir / "diarchy-file-portal-send"),
+        }
+
+    def _link(self, home: Path, command: str) -> str:
+        result = subprocess.run(
+            [str(CLIENT / "diarchy-link"), command],
+            env=self._link_env(home), text=True, capture_output=True, check=False, timeout=60,
+        )
+        return result.stdout
+
+    def _start_old_link(self, home: Path) -> list[subprocess.Popen[bytes]]:
+        """A protocol 1 bridge and a receiver, with the metadata `diarchy-kvm` wrote for them."""
+        receiver = home / ".local" / "bin" / "diarchy-file-portal-receiver"
+        receiver.parent.mkdir(parents=True, exist_ok=True)
+        receiver.write_text("import time\ntime.sleep(60)\n")
+        receiver.chmod(0o755)
+        sleeper = "import time; time.sleep(60)"
+        processes = [
+            subprocess.Popen([sys.executable, "-c", sleeper, "--diarchy-clipboard-bridge-runtime-v1", "--routed", "200"]),
+            subprocess.Popen([sys.executable, str(receiver)]),
+        ]
+        for process in processes:
+            self.addCleanup(lambda process=process: (process.kill(), process.wait()))
+        bridge_dir = self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}"
+        portal_dir = self.tmpdir / f"diarchy-file-portal-{os.getuid()}"
+        bridge_dir.mkdir()
+        portal_dir.mkdir()
+        (bridge_dir / "pid").write_text(f"{processes[0].pid}\ndiarchy-clipboard-bridge-runtime-v1\n")
+        (portal_dir / "receiver.pid").write_text(f"{processes[1].pid}\n")
+        (portal_dir / "receiver.ready").write_text("ready\n")
+        return processes
+
+    def test_upgrade_replaces_a_running_old_link_and_starts_it_again(self) -> None:
+        home = self.tmpdir / "upgrade"
+        home.mkdir()
+        old = self._start_old_link(home)
+        self.addCleanup(self._link, home, "off")
+
+        result = self.run_installer("client", [], home)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        for process in old:
+            self.assertIsNotNone(process.poll(), "an old process is still running")
+        status = self._link(home, "status")
+        self.assertNotIn("crashed)", status.split("files:")[1])
+        self.assertNotIn("off", status)
+        new_bridge = (self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}" / "pid").read_text().split()[0]
+        self.assertNotEqual(int(new_bridge), old[0].pid)
+
+    def test_install_leaves_a_link_that_was_off_off(self) -> None:
+        home = self.tmpdir / "install-off"
+        home.mkdir()
+        for _ in range(2):
+            result = self.run_installer("client", [], home)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._link(home, "status"), "Diarchy Link: off (clipboard: off, files: off)\n")
+
+    def test_a_failed_upgrade_restores_and_restarts_the_link(self) -> None:
+        home = self.tmpdir / "failed-upgrade"
+        home.mkdir()
+        self.assertEqual(self.run_installer("client", [], home).returncode, 0)
+        self.addCleanup(self._link, home, "off")
+        self.assertEqual(self._link(home, "on"), "Diarchy Link: started\n")
+
+        result = self.run_installer("client", [], home, extra_env={"FAIL_COMMIT_AFTER": "5"})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("off", self._link(home, "status"))
+
     def test_client_refuses_foreign_drop_bundle(self) -> None:
         result = run_installer("client", [], self.home_with_foreign_bundle)
         self.assertNotEqual(result.returncode, 0)
@@ -859,7 +942,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for fail_tool in ("osacompile", "swiftc", "plistbuddy", "codesign", "final-move"):
             with self.subTest(fail_tool=fail_tool):
                 self.assert_client_install_failure_rolls_back(fail_tool)
-        for commit_operation in range(1, 12):
+        for commit_operation in range(1, 15):
             with self.subTest(commit_operation=commit_operation):
                 self.assert_client_install_failure_rolls_back(fail_commit_after=commit_operation)
         self.assert_client_install_failure_rolls_back(fail_commit_after=4, custom_bin=True)
@@ -1014,7 +1097,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
 
     def test_installers_fail_before_mutation_when_prerequisite_is_missing(self) -> None:
         cases = (
-            ("client", "PBCOPY_BIN", self.tmpdir / "missing-pbcopy", str(self.tmpdir / "missing-pbcopy")),
             ("client", "SWIFTC_BIN", self.tmpdir / "missing-swiftc", str(self.tmpdir / "missing-swiftc")),
             ("host", "WL_COPY_BIN", self.tmpdir / "missing-wl-copy", str(self.tmpdir / "missing-wl-copy")),
             ("host", "RSYNC_BIN", self.tmpdir / "missing-rsync", str(self.tmpdir / "missing-rsync")),
@@ -1356,12 +1438,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         run_installer("host", [], self.home)
         cases = (
             (
-                "client-pbcopy",
-                "client",
-                {"PBCOPY_BIN": str(self.tmpdir / "missing-pbcopy")},
-                "pbcopy",
-            ),
-            (
                 "host-wl-copy",
                 "host",
                 {"WL_COPY_BIN": str(self.tmpdir / "missing-wl-copy")},
@@ -1378,12 +1454,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                 "host",
                 {"PYTHON_BIN": str(self.python_no_gi)},
                 "PyGObject GTK 3",
-            ),
-            (
-                "host-kvm-service",
-                "host",
-                {"FAKE_KVM_SERVICE_DOWN": "1"},
-                "diarchy-kvm.service",
             ),
             (
                 "host-file-portal-service",
@@ -1404,6 +1474,27 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
+
+    @needs_host_python
+    def test_host_doctor_does_not_need_the_kvm_service(self) -> None:
+        run_installer("host", [], self.home)
+        result = subprocess.run(
+            [str(HOST_DOCTOR)],
+            env=self._env(self.home) | {"FAKE_KVM_SERVICE_DOWN": "1"},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_client_doctor_requires_the_link_and_the_pasteboard_helper(self) -> None:
+        for name, label in (("diarchy-link", "Link command"), ("diarchy-pasteboard", "Pasteboard helper")):
+            with self.subTest(name=name):
+                home = self.home_for(f"doctor-missing-{name}")
+                (home / ".local" / "bin" / name).unlink()
+                result = run_doctor("client", home)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"[fail] {label} is missing, not executable, or wrong mode", result.stderr)
 
     @needs_host_python
     def test_doctors_are_read_only(self) -> None:
@@ -1438,8 +1529,13 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         self.assertEqual(stage_path.name, "Diarchy Drop.app")
         self.assertTrue(stage_path.parent.name.startswith(".Diarchy Drop.stage."))
         self.assertEqual(stage_path.parent.parent, self.home / "Applications")
-        swiftc_argv = self.tool_entries("swiftc")[-1]["argv"]
-        self.assertIn(str(FILE_PORTAL_SWIFT), swiftc_argv)
+        builds = {entry["argv"][-3]: entry["argv"] for entry in self.tool_entries("swiftc")}
+        helper = self.home / ".local" / "bin" / "diarchy-pasteboard"
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755)
+        self.assertIn(str(CLIENT / "diarchy-pasteboard.swift"), builds[str(CLIENT / "diarchy-pasteboard.swift")])
+        swiftc_argv = next(
+            entry["argv"] for entry in self.tool_entries("swiftc") if str(FILE_PORTAL_SWIFT) in entry["argv"]
+        )
         self.assertIn(str(FILE_PORTAL_STAGING_SWIFT), swiftc_argv)
         self.assertIn("-framework", swiftc_argv)
         self.assertIn("AppKit", swiftc_argv)

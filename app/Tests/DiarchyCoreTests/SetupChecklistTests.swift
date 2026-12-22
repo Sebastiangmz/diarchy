@@ -11,10 +11,11 @@ import Testing
         "Mac Components", "Configuration", "Host Key", "SSH", "Host Agent", "Platform", "Required Actions",
         "Pairing",
     ]
-    /// Executables under `~/.local/bin` that `diarchy-kvm on` and the app call.
+    /// Executables under `~/.local/bin` that `diarchy-kvm`, `diarchy-link` and the app call.
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
-        "diarchy-clipboard-bridge", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
+        "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard", "diarchy-file-portal-receiver",
+        "diarchy-file-portal-send",
     ]
     /// Scripts sourced by `diarchy-ssh` and `diarchy-kvm-configure`: readable, not executable.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]

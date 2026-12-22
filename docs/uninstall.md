@@ -10,7 +10,7 @@ Read each command before you run it. Several commands delete folders. The paths 
 
 ### Stop and sign out
 
-1. In Diarchy, switch to Off. Then choose Quit.
+1. In Diarchy, switch to Off. Then choose Quit. Stop the clipboard and file link with `~/.local/bin/diarchy-link off`.
 2. If you enabled "Launch at login": open System Settings, then General, then Login Items. Remove Diarchy.
    If Diarchy is still open, turn the setting off in Diarchy Settings first.
 3. Quit Lan Mouse, Moonlight, Diarchy Drop and Diarchy File Portal if they run.
@@ -38,6 +38,7 @@ An old `~/Applications/Diarchy KVM.app` can exist from an earlier version. Remov
 cd ~/.local/bin && rm -f \
   diarchy-clipboard-bridge diarchy-clipboard-file-transfer-client-doctor diarchy-client-doctor \
   diarchy-config.sh diarchy-file diarchy-file-portal-receiver diarchy-file-portal-send \
+  diarchy-link diarchy-pasteboard \
   diarchy-kvm diarchy-kvm-accessibility-check diarchy-kvm-client-doctor diarchy-kvm-configure \
   diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream
 ```
