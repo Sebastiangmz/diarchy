@@ -1,0 +1,242 @@
+[2026-12-22 14:46:33.881663] [0x00007f0ad5a53000] [info]    config: 'cert' = /home/user/.cache/diarchy-spike/conf/cert.pem
+[2026-12-22 14:46:33.881695] [0x00007f0ad5a53000] [info]    config: 'pkey' = /home/user/.cache/diarchy-spike/conf/key.pem
+[2026-12-22 14:46:33.881706] [0x00007f0ad5a53000] [info]    config: 'file_apps' = /home/user/.cache/diarchy-spike/conf/apps.json
+[2026-12-22 14:46:33.881708] [0x00007f0ad5a53000] [info]    config: 'credentials_file' = /home/user/.cache/diarchy-spike/conf/cred.json
+[2026-12-22 14:46:33.881710] [0x00007f0ad5a53000] [info]    config: 'origin_web_ui_allowed' = pc
+[2026-12-22 14:46:33.881711] [0x00007f0ad5a53000] [info]    config: 'sunshine_name' = spike
+[2026-12-22 14:46:33.881713] [0x00007f0ad5a53000] [info]    config: 'file_state' = /home/user/.cache/diarchy-spike/conf/state.json
+[2026-12-22 14:46:33.881714] [0x00007f0ad5a53000] [info]    config: 'system_tray' = disabled
+[2026-12-22 14:46:33.881716] [0x00007f0ad5a53000] [info]    config: 'port' = 49989
+[2026-12-22 14:46:33.881717] [0x00007f0ad5a53000] [info]    config: 'capture' = wlr
+[2026-12-22 14:46:33.881718] [0x00007f0ad5a53000] [info]    config: 'stream_audio' = enabled
+[2026-12-22 14:46:33.881720] [0x00007f0ad5a53000] [info]    config: 'address_family' = ipv4
+[2026-12-22 14:46:33.881721] [0x00007f0ad5a53000] [info]    config: 'encoder' = vaapi
+[2026-12-22 14:46:33.881723] [0x00007f0ad5a53000] [info]    config: 'hevc_mode' = 0
+[2026-12-22 14:46:33.881724] [0x00007f0ad5a53000] [info]    config: 'min_log_level' = info
+[2026-12-22 14:46:33.881726] [0x00007f0ad5a53000] [info]    config: 'output_name' = eDP-1
+[2026-12-22 14:46:33.881727] [0x00007f0ad5a53000] [info]    config: 'av1_mode' = 0
+[2026-12-22 14:46:33.881728] [0x00007f0ad5a53000] [info]    config: 'log_path' = /home/user/.cache/diarchy-spike/conf/sunshine.log
+[2026-12-22 14:46:33.881730] [0x00007f0ad5a53000] [info]    config: 'adapter_name' = /dev/dri/renderD129
+[2026-12-22 14:46:33.881731] [0x00007f0ad5a53000] [info]    config: 'upnp' = disabled
+[2026-12-22 14:46:33.881]: Info: Sunshine version: 2026.914.233613 commit: 63d35f702ee9e362e43263742981836ec0710384
+[2026-12-22 14:46:33.881]: Info: Package Publisher: LizardByte
+[2026-12-22 14:46:33.881]: Info: Publisher Website: https://app.lizardbyte.dev
+[2026-12-22 14:46:33.881]: Info: Get support: https://app.lizardbyte.dev/support
+[2026-12-22 14:46:33.881]: Info: config: 'upnp' = disabled
+[2026-12-22 14:46:33.881]: Info: config: 'adapter_name' = /dev/dri/renderD129
+[2026-12-22 14:46:33.881]: Info: config: 'log_path' = /home/user/.cache/diarchy-spike/conf/sunshine.log
+[2026-12-22 14:46:33.881]: Info: config: 'av1_mode' = 0
+[2026-12-22 14:46:33.881]: Info: config: 'output_name' = eDP-1
+[2026-12-22 14:46:33.881]: Info: config: 'min_log_level' = info
+[2026-12-22 14:46:33.881]: Info: config: 'hevc_mode' = 0
+[2026-12-22 14:46:33.882]: Info: config: 'cert' = /home/user/.cache/diarchy-spike/conf/cert.pem
+[2026-12-22 14:46:33.882]: Info: config: 'pkey' = /home/user/.cache/diarchy-spike/conf/key.pem
+[2026-12-22 14:46:33.882]: Info: config: 'file_apps' = /home/user/.cache/diarchy-spike/conf/apps.json
+[2026-12-22 14:46:33.882]: Info: config: 'credentials_file' = /home/user/.cache/diarchy-spike/conf/cred.json
+[2026-12-22 14:46:33.882]: Info: config: 'origin_web_ui_allowed' = pc
+[2026-12-22 14:46:33.882]: Info: config: 'sunshine_name' = spike
+[2026-12-22 14:46:33.882]: Info: config: 'encoder' = vaapi
+[2026-12-22 14:46:33.882]: Info: config: 'system_tray' = disabled
+[2026-12-22 14:46:33.882]: Info: config: 'file_state' = /home/user/.cache/diarchy-spike/conf/state.json
+[2026-12-22 14:46:33.882]: Info: config: 'port' = 49989
+[2026-12-22 14:46:33.882]: Info: config: 'capture' = wlr
+[2026-12-22 14:46:33.882]: Info: config: 'stream_audio' = enabled
+[2026-12-22 14:46:33.882]: Info: config: 'address_family' = ipv4
+[2026-12-22 14:46:33.882]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:33.882]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:33.882]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:33.882]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:33.882]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:33.882]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:33.882]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:33.882]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:33.882]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:33.882]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:33.882]: Info: [wlgrab] -------- Start of Wayland monitor list --------
+[2026-12-22 14:46:33.882]: Info: [wlgrab] Monitor 0 is eDP-1: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:33.882]: Info: [wlgrab] --------- End of Wayland monitor list ---------
+[2026-12-22 14:46:35.831]: Info: Trying encoder [vaapi]
+[2026-12-22 14:46:35.831]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:35.831]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:35.831]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:35.831]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:35.831]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:35.831]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:35.831]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:35.831]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:35.831]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:35.831]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:35.831]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:35.831]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:35.831]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:35.831]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:35.831]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:35.831]: Info: Creating encoder [h264_vaapi]
+[2026-12-22 14:46:35.831]: Info: Color coding: SDR (Rec. 601)
+[2026-12-22 14:46:35.831]: Info: Color depth: 8-bit
+[2026-12-22 14:46:35.831]: Info: Color range: JPEG
+[2026-12-22 14:46:35.853]: Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missing
+[2026-12-22 14:46:35.863]: Info: vaapi vendor: Intel iHD driver for Intel(R) Gen Graphics - 26.3.5 ()
+[2026-12-22 14:46:35.863]: Info: Streaming bitrate is 1000000
+[2026-12-22 14:46:35.863]: Info: Using normal encoding mode
+[2026-12-22 14:46:35.863]: Info: [VAAPI] Quality level set to 0 (fastest level: 7)
+[2026-12-22 14:46:35.863]: Info: [VAAPI] Using VBR rate control with single frame VBV size (whitelist override)
+[2026-12-22 14:46:35.914]: Info: Creating encoder [hevc_vaapi]
+[2026-12-22 14:46:35.914]: Info: Color coding: SDR (Rec. 601)
+[2026-12-22 14:46:35.914]: Info: Color depth: 8-bit
+[2026-12-22 14:46:35.914]: Info: Color range: JPEG
+[2026-12-22 14:46:35.921]: Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missing
+[2026-12-22 14:46:35.924]: Info: vaapi vendor: Intel iHD driver for Intel(R) Gen Graphics - 26.3.5 ()
+[2026-12-22 14:46:35.924]: Info: Streaming bitrate is 1000000
+[2026-12-22 14:46:35.925]: Info: Using normal encoding mode
+[2026-12-22 14:46:35.925]: Info: [VAAPI] Quality level set to 0 (fastest level: 7)
+[2026-12-22 14:46:35.925]: Info: [VAAPI] Using VBR rate control with single frame VBV size (whitelist override)
+[2026-12-22 14:46:35.970]: Info: Creating encoder [av1_vaapi]
+[2026-12-22 14:46:35.970]: Info: Color coding: SDR (Rec. 601)
+[2026-12-22 14:46:35.970]: Info: Color depth: 8-bit
+[2026-12-22 14:46:35.970]: Info: Color range: JPEG
+[2026-12-22 14:46:35.976]: Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missing
+[2026-12-22 14:46:35.980]: Info: vaapi vendor: Intel iHD driver for Intel(R) Gen Graphics - 26.3.5 ()
+[2026-12-22 14:46:35.980]: Info: Streaming bitrate is 1000000
+[2026-12-22 14:46:35.980]: Info: Using normal encoding mode
+[2026-12-22 14:46:35.980]: Info: [VAAPI] Quality level set to 0 (fastest level: 7)
+[2026-12-22 14:46:35.980]: Info: [VAAPI] Using VBR rate control with single frame VBV size (whitelist override)
+[2026-12-22 14:46:35.980]: Warning: [av1_vaapi @ 0x562edeaa55c0] Multiple slices were requested but this codec does not support controlling slices.
+[2026-12-22 14:46:36.009]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.009]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.009]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.009]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.009]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.009]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.009]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.009]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.009]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.009]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.009]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.009]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.009]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.009]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.009]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.009]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.009]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.009]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.009]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.009]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.009]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.009]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.009]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.010]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.010]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.010]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.010]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.010]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.010]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.010]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.010]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.010]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.010]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.011]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.011]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.011]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.011]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.011]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.011]: Info: Creating encoder [hevc_vaapi]
+[2026-12-22 14:46:36.011]: Info: Color coding: SDR (Rec. 709)
+[2026-12-22 14:46:36.011]: Info: Color depth: 10-bit
+[2026-12-22 14:46:36.011]: Info: Color range: JPEG
+[2026-12-22 14:46:36.018]: Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missing
+[2026-12-22 14:46:36.022]: Info: vaapi vendor: Intel iHD driver for Intel(R) Gen Graphics - 26.3.5 ()
+[2026-12-22 14:46:36.022]: Info: Streaming bitrate is 1000000
+[2026-12-22 14:46:36.022]: Info: Using normal encoding mode
+[2026-12-22 14:46:36.022]: Info: [VAAPI] Quality level set to 0 (fastest level: 7)
+[2026-12-22 14:46:36.022]: Info: [VAAPI] Using VBR rate control with single frame VBV size (whitelist override)
+[2026-12-22 14:46:36.060]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.061]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.061]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.061]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.061]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.061]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.061]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.061]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.061]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.061]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.061]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.061]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.061]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.061]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.061]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.061]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.061]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.061]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.061]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.061]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.061]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.061]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.061]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.061]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.061]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.061]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.061]: Info: Creating encoder [av1_vaapi]
+[2026-12-22 14:46:36.061]: Info: Color coding: SDR (Rec. 709)
+[2026-12-22 14:46:36.061]: Info: Color depth: 10-bit
+[2026-12-22 14:46:36.061]: Info: Color range: JPEG
+[2026-12-22 14:46:36.067]: Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missing
+[2026-12-22 14:46:36.071]: Info: vaapi vendor: Intel iHD driver for Intel(R) Gen Graphics - 26.3.5 ()
+[2026-12-22 14:46:36.071]: Info: Streaming bitrate is 1000000
+[2026-12-22 14:46:36.071]: Info: Using normal encoding mode
+[2026-12-22 14:46:36.071]: Info: [VAAPI] Quality level set to 0 (fastest level: 7)
+[2026-12-22 14:46:36.071]: Info: [VAAPI] Using VBR rate control with single frame VBV size (whitelist override)
+[2026-12-22 14:46:36.071]: Warning: [av1_vaapi @ 0x562edeaa55c0] Multiple slices were requested but this codec does not support controlling slices.
+[2026-12-22 14:46:36.099]: Error: Failed to gain CAP_SYS_ADMIN
+[2026-12-22 14:46:36.099]: Info: [misc] drop_elevated_privileges succeeded in dropping capabilities
+[2026-12-22 14:46:36.099]: Info: Screencasting with Wayland's protocol
+[2026-12-22 14:46:36.099]: Info: [wlgrab] Requested frame rate [60fps]
+[2026-12-22 14:46:36.099]: Info: [wayland] Found display [wayland-1]
+[2026-12-22 14:46:36.099]: Info: [wayland] Found interface: zxdg_output_manager_v1(9) version 3
+[2026-12-22 14:46:36.099]: Info: [wayland] Found interface: zwlr_screencopy_manager_v1(62) version 3
+[2026-12-22 14:46:36.099]: Info: [wayland] Found interface: zwp_linux_dmabuf_v1(73) version 5
+[2026-12-22 14:46:36.099]: Info: [wayland] Found interface: wl_output(74) version 4
+[2026-12-22 14:46:36.099]: Info: [wayland] Resolution: 1920x1080
+[2026-12-22 14:46:36.099]: Info: [wayland] Name: eDP-1
+[2026-12-22 14:46:36.099]: Info: [wayland] Found monitor: Chimei Innolux Corporation 0x1521  (eDP-1)
+[2026-12-22 14:46:36.099]: Info: [wayland] Offset: 0x0
+[2026-12-22 14:46:36.099]: Info: [wayland] Logical size: 1536x864
+[2026-12-22 14:46:36.099]: Info: [wlgrab] Selected monitor [Chimei Innolux Corporation 0x1521  (eDP-1)] for streaming
+[2026-12-22 14:46:36.099]: Info: // Testing for available encoders, this may generate errors. You can safely ignore those errors. //
+[2026-12-22 14:46:36.099]: Info: 
+[2026-12-22 14:46:36.099]: Info: // Ignore any errors mentioned above, they are not relevant. //
+[2026-12-22 14:46:36.099]: Info: 
+[2026-12-22 14:46:36.099]: Info: Found H.264 encoder: h264_vaapi [vaapi]
+[2026-12-22 14:46:36.099]: Info: Found HEVC encoder: hevc_vaapi [vaapi]
+[2026-12-22 14:46:36.099]: Info: Found AV1 encoder: av1_vaapi [vaapi]
+[2026-12-22 14:46:36.181]: Info: Open the Web UI to set your new username and password and getting started
+[2026-12-22 14:46:36.181]: Info: No main thread features enabled, skipping event loop
+[2026-12-22 14:46:36.182]: Info: File /home/user/.cache/diarchy-spike/conf/state.json doesn't exist
+[2026-12-22 14:46:36.184]: Info: Configuration UI available at [https://localhost:49990]
+[2026-12-22 14:46:36.184]: Info: Adding avahi service host
