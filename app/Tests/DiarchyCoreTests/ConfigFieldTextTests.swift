@@ -17,6 +17,10 @@ import Testing
         ("DIARCHY_STREAM_RESOLUTION is invalid", "Streaming resolution is invalid"),
         ("DIARCHY_STREAM_FPS is invalid", "Streaming FPS is invalid"),
         ("DIARCHY_STREAM_OUTPUT is invalid", "Stream output is invalid"),
+        ("DIARCHY_STREAM_DISPLAY is invalid", "Streaming display is invalid"),
+        ("DIARCHY_STREAM_AUDIO is invalid", "Streaming audio is invalid"),
+        ("DIARCHY_STREAM_CODEC is invalid", "Streaming codec is invalid"),
+        ("DIARCHY_LINK is invalid", "Clipboard and files link is invalid"),
     ])
     func everyKnownReasonHasAnEnglishLabel(reason: String, expected: String) {
         #expect(ConfigFieldText.message(for: reason) == expected)

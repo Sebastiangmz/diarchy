@@ -40,13 +40,15 @@ cd ~/.local/bin && rm -f \
   diarchy-config.sh diarchy-file diarchy-file-portal-receiver diarchy-file-portal-send \
   diarchy-link diarchy-pasteboard \
   diarchy-kvm diarchy-kvm-accessibility-check diarchy-kvm-client-doctor diarchy-kvm-configure \
-  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream
+  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream \
+  diarchy-lan-learn diarchy-terminal
 ```
 
 ### Configuration and data
 
 ```sh
-# Diarchy configuration (diarchy.conf) and the pinned SSH host key (known_hosts)
+# Diarchy configuration (diarchy.conf), the pinned SSH host key (known_hosts), the learned LAN addresses
+# (lan-hosts) and the shared SSH connection (run/)
 rm -rf ~/.config/diarchy
 # Lan Mouse configuration and certificate (upstream files, also rendered by Diarchy)
 rm -rf ~/.config/lan-mouse
@@ -126,7 +128,7 @@ The list is in `~/.config/lan-mouse/config.toml` on the host. Each entry is one 
 
 ```sh
 # Pinned upstream programs (use the version that you installed)
-rm -rf ~/.local/opt/sunshine-2026.516.143833 ~/.local/opt/lan-mouse-0.11.0
+rm -rf ~/.local/opt/sunshine ~/.local/opt/sunshine-2026.914.233613 ~/.local/opt/lan-mouse-0.11.0
 # Download caches
 rm -rf ~/.cache/diarchy ~/.cache/diarchy-kvm
 # Agent and payload copied by the app

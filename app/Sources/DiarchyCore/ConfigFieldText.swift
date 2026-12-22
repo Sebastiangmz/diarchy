@@ -15,6 +15,10 @@ public enum ConfigFieldText {
         "DIARCHY_STREAM_FPS": "Streaming FPS",
         "DIARCHY_STREAM_OVERLAY": "Streaming overlay",
         "DIARCHY_STREAM_OUTPUT": "Stream output",
+        "DIARCHY_STREAM_DISPLAY": "Streaming display",
+        "DIARCHY_STREAM_AUDIO": "Streaming audio",
+        "DIARCHY_STREAM_CODEC": "Streaming codec",
+        "DIARCHY_LINK": "Clipboard and files link",
     ]
 
     /// The sentence for a `ConfigError.reason` (spec §4.5), naming the field as the form does. A reason this does not

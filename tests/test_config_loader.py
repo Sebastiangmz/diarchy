@@ -14,7 +14,12 @@ KEYS = [
     "DIARCHY_SSH_PORT", "DIARCHY_SSH_IDENTITY_FILE", "DIARCHY_HOST_KEY_ALIAS",
     "DIARCHY_KVM_SIDE", "DIARCHY_HOST_FINGERPRINT", "DIARCHY_STREAM_RESOLUTION",
     "DIARCHY_STREAM_FPS", "DIARCHY_STREAM_OVERLAY", "DIARCHY_STREAM_OUTPUT",
+    "DIARCHY_STREAM_DISPLAY", "DIARCHY_STREAM_AUDIO", "DIARCHY_STREAM_CODEC", "DIARCHY_LINK",
 ]
+NEW_DEFAULTS = {
+    "DIARCHY_STREAM_DISPLAY": "fullscreen", "DIARCHY_STREAM_AUDIO": "1",
+    "DIARCHY_STREAM_CODEC": "auto", "DIARCHY_LINK": "1",
+}
 
 
 class ConfigLoaderTests(unittest.TestCase):
@@ -66,6 +71,29 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(values["DIARCHY_STREAM_FPS"], "60")
         self.assertEqual(values["DIARCHY_STREAM_OVERLAY"], "0")
         self.assertEqual(values["DIARCHY_STREAM_OUTPUT"], "auto")
+        self.assertEqual({key: values[key] for key in NEW_DEFAULTS}, NEW_DEFAULTS)
+
+    def test_file_without_the_link_and_streaming_keys_loads_with_defaults(self):
+        result, _ = self.run_loader(self.valid(DIARCHY_STREAM_OVERLAY="1"))
+        self.assertEqual(result.stderr, "")
+        values = self.exported(result)
+        self.assertEqual({key: values[key] for key in NEW_DEFAULTS}, NEW_DEFAULTS)
+
+    def test_environment_overrides_the_link_and_streaming_keys(self):
+        result, _ = self.run_loader(
+            self.valid(DIARCHY_LINK="1", DIARCHY_STREAM_CODEC="HEVC"),
+            env={"DIARCHY_LINK": "0", "DIARCHY_STREAM_CODEC": ""},
+        )
+        values = self.exported(result)
+        self.assertEqual(values["DIARCHY_LINK"], "0")
+        self.assertEqual(values["DIARCHY_STREAM_CODEC"], "HEVC")
+
+    def test_duplicate_link_and_streaming_keys_are_rejected(self):
+        for key in NEW_DEFAULTS:
+            with self.subTest(key=key):
+                value = NEW_DEFAULTS[key]
+                result, _ = self.run_loader(HEADER + f"\n{key}={value}\n{key}={value}\n")
+                self.assert_reason(result, f"line 3: duplicate key {key}")
 
     def test_environment_user_without_host_is_not_configured(self):
         result, _ = self.run_loader(env={"DIARCHY_SSH_USER": "alice"})
@@ -110,7 +138,8 @@ class ConfigLoaderTests(unittest.TestCase):
                 'echo "first=$DIARCHY_SSH_PORT,$DIARCHY_STREAM_FPS"; '
                 'unset DIARCHY_SSH_USER DIARCHY_LAN_HOST DIARCHY_TAILSCALE_HOST DIARCHY_SSH_PORT '
                 'DIARCHY_SSH_IDENTITY_FILE DIARCHY_HOST_KEY_ALIAS DIARCHY_KVM_SIDE DIARCHY_HOST_FINGERPRINT '
-                'DIARCHY_STREAM_RESOLUTION DIARCHY_STREAM_FPS DIARCHY_STREAM_OVERLAY DIARCHY_STREAM_OUTPUT; '
+                'DIARCHY_STREAM_RESOLUTION DIARCHY_STREAM_FPS DIARCHY_STREAM_OVERLAY DIARCHY_STREAM_OUTPUT '
+                'DIARCHY_STREAM_DISPLAY DIARCHY_STREAM_AUDIO DIARCHY_STREAM_CODEC DIARCHY_LINK; '
                 f'DIARCHY_CONFIG={second} diarchy_config_load; echo "second=$DIARCHY_SSH_PORT,$DIARCHY_STREAM_FPS"'
             )
             result, _ = self.run_loader(driver=driver)
@@ -132,6 +161,13 @@ class ConfigLoaderTests(unittest.TestCase):
             ("DIARCHY_STREAM_OVERLAY", "1", "1"), ("DIARCHY_STREAM_RESOLUTION", "2560x1440", "2560x1440"),
             ("DIARCHY_STREAM_OUTPUT", "auto", "auto"), ("DIARCHY_STREAM_OUTPUT", "DP-1", "DP-1"),
             ("DIARCHY_STREAM_OUTPUT", "eDP-1", "eDP-1"), ("DIARCHY_STREAM_OUTPUT", "A" * 32, "A" * 32),
+            ("DIARCHY_STREAM_OUTPUT", "virtual", "virtual"), ("DIARCHY_STREAM_RESOLUTION", "auto", "auto"),
+            ("DIARCHY_STREAM_DISPLAY", "fullscreen", "fullscreen"), ("DIARCHY_STREAM_DISPLAY", "borderless", "borderless"),
+            ("DIARCHY_STREAM_DISPLAY", "windowed", "windowed"),
+            ("DIARCHY_STREAM_AUDIO", "0", "0"), ("DIARCHY_STREAM_AUDIO", "1", "1"),
+            ("DIARCHY_STREAM_CODEC", "auto", "auto"), ("DIARCHY_STREAM_CODEC", "H264", "H264"),
+            ("DIARCHY_STREAM_CODEC", "HEVC", "HEVC"), ("DIARCHY_STREAM_CODEC", "AV1", "AV1"),
+            ("DIARCHY_LINK", "0", "0"), ("DIARCHY_LINK", "1", "1"),
         ]
         for key, value, expected in cases:
             with self.subTest(key=key, value=value):
@@ -184,6 +220,11 @@ class ConfigLoaderTests(unittest.TestCase):
             ("DIARCHY_STREAM_OVERLAY", "2"),
             ("DIARCHY_STREAM_OUTPUT", "a_b"), ("DIARCHY_STREAM_OUTPUT", "A" * 33),
             ("DIARCHY_STREAM_OUTPUT", "DP 1"), ("DIARCHY_STREAM_OUTPUT", "DP-1;ls"),
+            ("DIARCHY_STREAM_RESOLUTION", "Auto"), ("DIARCHY_STREAM_RESOLUTION", "automatic"),
+            ("DIARCHY_STREAM_DISPLAY", "full"), ("DIARCHY_STREAM_DISPLAY", "Windowed"),
+            ("DIARCHY_STREAM_AUDIO", "2"), ("DIARCHY_STREAM_AUDIO", "on"),
+            ("DIARCHY_STREAM_CODEC", "hevc"), ("DIARCHY_STREAM_CODEC", "VP9"),
+            ("DIARCHY_LINK", "yes"), ("DIARCHY_LINK", "01"),
         ]
         for key, value in cases:
             values = {"DIARCHY_SSH_USER": "alice", "DIARCHY_LAN_HOST": "192.0.2.10", key: value}

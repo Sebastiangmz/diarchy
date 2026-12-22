@@ -164,13 +164,12 @@ public struct SetupChecklist: Sendable {
 
     // MARK: Steps
 
-    /// What `diarchy-kvm`, `diarchy-link` and the other Mac scripts need at runtime, not only what the Lan Mouse
-    /// installer copies: `diarchy-link` refuses to start without the clipboard and file portal pieces. Streaming-only
-    /// pieces (`diarchy-stream`, its doctor, Moonlight) are deliberately absent.
+    /// What KVM, the clipboard and files link and the app need at runtime, not only what the Lan Mouse installer
+    /// copies. Streaming-only pieces (`diarchy-stream`, its doctor, Moonlight) are deliberately absent.
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
-        "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard", "diarchy-file-portal-receiver",
-        "diarchy-file-portal-send",
+        "diarchy-lan-learn", "diarchy-terminal", "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard",
+        "diarchy-file", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
     ]
     /// Sourced (never executed) by `diarchy-ssh` and `diarchy-kvm-configure`.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]

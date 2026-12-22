@@ -14,8 +14,8 @@ import Testing
     /// Executables under `~/.local/bin` that `diarchy-kvm`, `diarchy-link` and the app call.
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
-        "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard", "diarchy-file-portal-receiver",
-        "diarchy-file-portal-send",
+        "diarchy-lan-learn", "diarchy-terminal", "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard",
+        "diarchy-file", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
     ]
     /// Scripts sourced by `diarchy-ssh` and `diarchy-kvm-configure`: readable, not executable.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]

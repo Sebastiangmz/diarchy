@@ -137,6 +137,8 @@ for path in \
   "$BIN_DIR/diarchy-route.sh" \
   "$BIN_DIR/diarchy-config.sh" \
   "$BIN_DIR/diarchy-ssh" \
+  "$BIN_DIR/diarchy-lan-learn" \
+  "$BIN_DIR/diarchy-terminal" \
   "$BIN_DIR/diarchy-host-key" \
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" \
   "$BIN_DIR/diarchy-file-portal-receiver" \
@@ -182,6 +184,8 @@ owned_paths=(
   "$BIN_DIR/diarchy-route.sh"
   "$BIN_DIR/diarchy-config.sh"
   "$BIN_DIR/diarchy-ssh"
+  "$BIN_DIR/diarchy-lan-learn"
+  "$BIN_DIR/diarchy-terminal"
   "$BIN_DIR/diarchy-host-key"
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"
   "$BIN_DIR/diarchy-file-portal-receiver"
@@ -354,6 +358,8 @@ DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-file" "$
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-route.sh" "$BIN_DIR/diarchy-route.sh"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-config.sh" "$BIN_DIR/diarchy-config.sh"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-ssh" "$BIN_DIR/diarchy-ssh"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-lan-learn" "$BIN_DIR/diarchy-lan-learn"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-terminal" "$BIN_DIR/diarchy-terminal"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-host-key" "$BIN_DIR/diarchy-host-key"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-clipboard-file-transfer-client-doctor" \
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"

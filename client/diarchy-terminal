@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# diarchy-terminal
+# Open an interactive shell on the host: the tmux session "diarchy", or the login shell when tmux is missing.
+set -euo pipefail
+
+fail() {
+  printf 'diarchy-terminal: %s\n' "$1" >&2
+  exit 255
+}
+
+if [[ $# -gt 0 ]]; then
+  printf 'diarchy-terminal: usage: diarchy-terminal\n' >&2
+  exit 64
+fi
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+route_sh=${DIARCHY_ROUTE_SH:-$script_dir/diarchy-route.sh}
+[[ -r "$route_sh" ]] || fail "cannot read route library: $route_sh"
+# shellcheck source=diarchy-route.sh
+source "$route_sh"
+
+# Selection runs in this shell (it fills diarchy_ssh_options); its success line is not for the terminal.
+diag_file=$(mktemp "${TMPDIR:-${HOME:-}/Library/Caches}/diarchy-terminal.XXXXXX") || fail "cannot create temporary file"
+trap 'rm -f "$diag_file"' EXIT
+trap 'exit 255' INT TERM HUP
+if ! select_diarchy_route auto 2>"$diag_file"; then
+  cat "$diag_file" >&2 || true
+  exit 255
+fi
+rm -f "$diag_file"
+trap - EXIT INT TERM HUP
+diarchy_host_key_pinned "$DIARCHY_HOST_KEY_ALIAS" || fail "host key not confirmed. Open Diarchy and confirm the host key."
+
+# The host's login shell may not be a POSIX shell, so the script is one quoted word for sh. A Mac terminal's TERM can
+# be unknown on the host, and tmux refuses to start then.
+remote='exec sh -c '\''infocmp "$TERM" >/dev/null 2>&1 || export TERM=xterm-256color; command -v tmux >/dev/null 2>&1 && exec tmux new-session -A -s diarchy; exec "${SHELL:-/bin/sh}" -l'\'''
+exec "${SSH_BIN:-/usr/bin/ssh}" -t "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$remote"

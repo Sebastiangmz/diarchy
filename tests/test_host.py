@@ -104,19 +104,20 @@ class HostPolicyTests(unittest.TestCase):
                 journalctl_log.read_text() if journalctl_log.exists() else "",
             )
 
-    def test_sunshine_policy_pins_no_device_and_has_no_audio(self) -> None:
+    def test_sunshine_policy_pins_no_device(self) -> None:
         config = self.require_file("sunshine.conf").read_text()
 
         required = {
             "capture": "wlr",
-            "stream_audio": "disabled",
+            "stream_audio": "enabled",
             "keyboard": "enabled",
             "mouse": "enabled",
             "controller": "disabled",
             "upnp": "disabled",
             "origin_web_ui_allowed": "pc",
             "wan_encryption_mode": "2",
-            "max_bitrate": "30000",
+            "max_bitrate": "60000",
+            "av1_mode": "2",
         }
         parsed = {}
         for line in config.splitlines():
@@ -190,7 +191,7 @@ class HostPolicyTests(unittest.TestCase):
             with self.subTest(family=family):
                 result = self.run_capture_check("eDP-1", self.HEADER + self.encoders(family))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), family)
+                self.assertEqual(result.stdout.strip(), f"{family} h264 hevc")
 
     def test_capture_log_checker_accepts_encoder_line_trailing_whitespace(self) -> None:
         for family in ("nvenc", "vaapi"):
@@ -202,7 +203,30 @@ class HostPolicyTests(unittest.TestCase):
                 )
                 result = self.run_capture_check("eDP-1", logs)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), family)
+                self.assertEqual(result.stdout.strip(), f"{family} h264 hevc")
+
+    def test_capture_log_checker_reads_a_real_2026_914_log(self) -> None:
+        """A real start of the pinned Sunshine: `Failed to gain CAP_SYS_ADMIN` errors are normal."""
+        logs = (ROOT / "tests/fixtures/sunshine-2026.914-edp1-vaapi.log").read_text()
+        self.assertIn("Error: Failed to gain CAP_SYS_ADMIN", logs)
+        result = self.run_capture_check("eDP-1", logs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "vaapi h264 hevc av1")
+
+    def test_capture_log_checker_lists_av1_only_from_the_same_hardware_family(self) -> None:
+        for line in ("Info: Found AV1 encoder: libsvtav1 [software]\n", ""):
+            with self.subTest(line=line):
+                result = self.run_capture_check("eDP-1", self.HEADER + self.encoders("vaapi") + line)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "vaapi h264 hevc")
+
+    def test_capture_log_checker_accepts_a_headless_line_that_names_the_output(self) -> None:
+        for selected in ("", "DIARCHY", " (DIARCHY)", "Headless output (DIARCHY)"):
+            with self.subTest(selected=selected):
+                logs = (self.HEADER.replace("eDP-1", "DIARCHY").replace("Laptop panel (DIARCHY)", selected)
+                        + self.encoders("vaapi"))
+                result = self.run_capture_check("DIARCHY", logs)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_capture_log_checker_rejects_software_and_inconsistent_encoders(self) -> None:
         cases = {
@@ -226,8 +250,10 @@ class HostPolicyTests(unittest.TestCase):
         default, _, _ = self.run_service_check(logs)
         flagged, _, _ = self.run_service_check(logs, args=("--encoder",))
         bogus, _, _ = self.run_service_check(logs, args=("--nope",))
+        capabilities, _, _ = self.run_service_check(logs, args=("--capabilities",))
         self.assertEqual(default.stdout.strip(), "eDP-1")
         self.assertEqual(flagged.stdout.strip(), "vaapi")
+        self.assertEqual(capabilities.stdout.strip(), "vaapi h264 hevc")
         self.assertEqual(bogus.returncode, 64)
 
     def test_capture_log_checker_accepts_physical_and_headless_outputs(self) -> None:
@@ -385,7 +411,7 @@ class HostPolicyTests(unittest.TestCase):
                 Path(temp_home)
                 / ".local"
                 / "opt"
-                / "sunshine-2026.516.143833"
+                / "sunshine"
                 / "AppRun"
             )
             apprun.parent.mkdir(parents=True)
@@ -432,7 +458,7 @@ class HostPolicyTests(unittest.TestCase):
         wrapper = self.require_file("sunshine")
         for label, body in (("empty", "[]"), ("pid zero", '[{"instance":"s","wl_socket":"w","pid":0}]')):
             with self.subTest(label), tempfile.TemporaryDirectory() as temp:
-                apprun = Path(temp) / ".local/opt/sunshine-2026.516.143833/AppRun"
+                apprun = Path(temp) / ".local/opt/sunshine/AppRun"
                 apprun.parent.mkdir(parents=True)
                 ran = Path(temp) / "ran"
                 apprun.write_text(f"#!/usr/bin/env bash\ntouch {ran}\n")
@@ -453,7 +479,7 @@ class HostPolicyTests(unittest.TestCase):
         wrapper = self.require_file("sunshine")
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / "home"
-            apprun = home / ".local/opt/sunshine-2026.516.143833/AppRun"
+            apprun = home / ".local/opt/sunshine/AppRun"
             apprun.parent.mkdir(parents=True)
             apprun.write_text(
                 "#!/usr/bin/env bash\n"
@@ -543,7 +569,7 @@ class HostPolicyTests(unittest.TestCase):
         wrapper = self.require_file("sunshine")
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / "home"
-            apprun = home / ".local/opt/sunshine-2026.516.143833/AppRun"
+            apprun = home / ".local/opt/sunshine/AppRun"
             apprun.parent.mkdir(parents=True)
             ran = Path(temp) / "ran"
             apprun.write_text(f'#!/usr/bin/env bash\ntouch {ran}\n')
@@ -709,8 +735,8 @@ class HostPolicyTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(remaining, [])
-        self.assertIn("Sunshine 2026.516.143833", result.stdout)
-        self.assertIn("d0ee0a9cfb66f27869b559455f84622d21615047ccf3443c9a2f572ca971c7a2", result.stdout)
+        self.assertIn("Sunshine 2026.914.233613", result.stdout)
+        self.assertIn("6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846", result.stdout)
         self.assertIn("rootless", result.stdout.lower())
         self.assertNotIn("sudo", result.stdout.lower())
         self.assertNotIn("nvenc", result.stdout.lower())

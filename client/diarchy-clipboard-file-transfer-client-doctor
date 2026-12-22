@@ -15,7 +15,7 @@ PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
 EXPECTED_FILE_PORTAL_ID=dev.sebastiangmz.diarchy-file-portal
-EXPECTED_ROUTE_SHA256=0f401f233fc4ab18ae154c15b57711e027f8caabdb4eebef25e38ba0f42a03a5
+EXPECTED_ROUTE_SHA256=88ba8fe5ae5178418f4f34c716e453d1b90b1aca3b44f3f7c58280ec3e2f4982
 failures=0
 
 ok() { printf '[ok] %s\n' "$1"; }
@@ -135,6 +135,8 @@ check_executable "$BIN_DIR/diarchy-file" "File transfer command"
 check_executable "$BIN_DIR/diarchy-route.sh" "Route contract"
 check_executable "$BIN_DIR/diarchy-config.sh" "Config loader"
 check_executable "$BIN_DIR/diarchy-ssh" "SSH wrapper"
+check_executable "$BIN_DIR/diarchy-lan-learn" "LAN address learner"
+check_executable "$BIN_DIR/diarchy-terminal" "Host terminal"
 check_executable "$BIN_DIR/diarchy-host-key" "Host key tool"
 check_executable "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" "Client doctor"
 check_executable "$BIN_DIR/diarchy-file-portal-receiver" "File portal receiver"

@@ -20,15 +20,18 @@ fi
 # shellcheck source=diarchy-config.sh
 source "$config_sh"
 diarchy_config_load || exit 1
+route_sh=${DIARCHY_ROUTE_SH:-$script_dir/diarchy-route.sh}
+[[ -r $route_sh ]] || fail "cannot read route library: $route_sh"
+# shellcheck source=diarchy-route.sh
+source "$route_sh"
 
 [[ ! -d $CONFIG_FILE ]] || fail "$CONFIG_FILE is a directory"
 
 side=$DIARCHY_KVM_SIDE
 ips=
-for host in "$DIARCHY_LAN_HOST" "$DIARCHY_TAILSCALE_HOST"; do
-  [[ -n $host ]] || continue
-  ips=${ips:+$ips, }\"$host\"
-done
+while read -r _ address; do
+  ips=${ips:+$ips, }\"$address\"
+done < <(diarchy_peer_addresses)
 fingerprint=$(printf '%s' "${DIARCHY_HOST_FINGERPRINT:-}" | tr '[:upper:]' '[:lower:]')
 
 if [[ ! -d $CONFIG_DIR ]]; then

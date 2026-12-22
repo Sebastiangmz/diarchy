@@ -6,7 +6,7 @@ public enum StatusLine {
     public enum Tone: Sendable, Equatable {
         /// An action failed.
         case error
-        /// Something needs the user: no usable configuration, or KVM running degraded.
+        /// Something needs the user: no usable configuration.
         case attention
         /// KVM or streaming is running.
         case active
@@ -39,8 +39,7 @@ public enum StatusLine {
         if config == nil || configurationFailed { return ("Not configured", .attention) }
         switch mode {
         case .off: return ("Disconnected", .inactive)
-        case .kvm(degraded: false): return ("KVM active", .active)
-        case .kvm(degraded: true): return ("KVM degraded", .attention)
+        case .kvm: return ("KVM active", .active)
         case .streaming: return ("Streaming active", .active)
         case .transitioning: return ("Switching mode…", .busy)
         }

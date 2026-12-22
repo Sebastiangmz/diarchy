@@ -1,9 +1,16 @@
 import Foundation
 
 extension DiarchyConfig {
+    /// Whether SSH reaches the host differently with `other`, so a connection that is already open is the wrong one.
+    public func connectionDiffers(from other: DiarchyConfig) -> Bool {
+        sshUser != other.sshUser || lanHost != other.lanHost || tailscaleHost != other.tailscaleHost
+            || sshPort != other.sshPort || sshIdentityFile != other.sshIdentityFile
+    }
+
     /// The configuration after the Settings window saved `draft`: the draft wins on every field the window edits
-    /// (user, hosts, SSH port and identity, KVM side, stream resolution, FPS and overlay). `hostFingerprint` (written
-    /// by pairing) and `hostKeyAlias` (not editable) stay as they are on the receiver, so saving never forgets them.
+    /// (user, hosts, SSH port and identity, KVM side and the stream settings). `hostFingerprint` (written by
+    /// pairing), `hostKeyAlias` (not editable) and `linkEnabled` (switched in the menu, so an open window holds an
+    /// older value) stay as they are on the receiver.
     public func applyingSettings(from draft: DiarchyConfig) -> DiarchyConfig {
         var merged = self
         merged.sshUser = draft.sshUser
@@ -16,6 +23,9 @@ extension DiarchyConfig {
         merged.streamFPS = draft.streamFPS
         merged.streamOverlay = draft.streamOverlay
         merged.streamOutput = draft.streamOutput
+        merged.streamDisplay = draft.streamDisplay
+        merged.streamAudio = draft.streamAudio
+        merged.streamCodec = draft.streamCodec
         return merged
     }
 }

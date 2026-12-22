@@ -656,6 +656,15 @@ class LanMouseClientDoctorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("active-route=lan", result.stdout)
 
+    def test_doctor_expects_learned_lan_addresses_and_routes_them_as_lan(self) -> None:
+        learned = "198.51.100.20"
+        ips = f'"{self.LAN}", "{learned}", "{self.TAILSCALE}"'
+        root, environment = self.make_environment(toml=render_lan_mouse_toml("left", ips), peer=learned)
+        (root / "lan-hosts").write_text(f"{learned}\n")
+        result = self.run_doctor(environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("active-route=lan", result.stdout)
+
     def test_doctor_fails_with_loader_reason_when_config_is_missing(self) -> None:
         _, environment = self.make_environment(configured=False)
         result = self.run_doctor(environment)
