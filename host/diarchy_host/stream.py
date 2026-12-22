@@ -15,7 +15,7 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from . import common, gpu, outputs
+from . import common, gpu, outputs, power, sunshine_ports
 from .common import AgentError
 
 PIN_RE = re.compile(r"[0-9]{4}")
@@ -134,38 +134,147 @@ def pair(args: list[str]) -> dict:
 
 
 
-DEFAULT_PROBE_ADDR = "127.0.0.1:47984"
-DEFAULT_READY_TIMEOUT = "8"
-DEFAULT_CHECK_TIMEOUT = "3"  # how long the log of a fresh Sunshine may take to satisfy the check
+# Seconds. `start` must answer well inside the 30 s the app gives it: START_BUDGET covers waiting for busy ports and
+# the starts of Sunshine, CHECK_TIMEOUT comes after it.
+DEFAULT_PORT_WAIT = "5"  # for a port that another socket holds
+DEFAULT_READY_TIMEOUT = "8"  # for one start of Sunshine to listen
+DEFAULT_START_BUDGET = "18"
+DEFAULT_CHECK_TIMEOUT = "3"  # for the log of a fresh Sunshine to satisfy the check
+START_ATTEMPTS = 3
+BIND_ERROR_RE = re.compile(r"Couldn't (?:start|bind) .*Address already in use")
 
 
-def _readiness_config() -> tuple[str, int, float, float]:
-    address = os.environ.get("DIARCHY_SUNSHINE_PROBE_ADDR") or DEFAULT_PROBE_ADDR
-    host, _, port = address.rpartition(":")
+@dataclass(frozen=True)
+class Readiness:
+    ports: tuple[int, ...]  # Sunshine's TCP servers
+    bind_host: str
+    port_wait: float
+    ready_timeout: float
+    budget: float
+    check_timeout: float
+
+
+def _readiness_config() -> Readiness:
+    def seconds(name: str, default: str) -> float:
+        return max(0.0, float(os.environ.get(name) or default))
+
     try:
-        timeout = float(os.environ.get("DIARCHY_SUNSHINE_READY_TIMEOUT") or DEFAULT_READY_TIMEOUT)
-        check_timeout = float(os.environ.get("DIARCHY_SUNSHINE_CHECK_TIMEOUT") or DEFAULT_CHECK_TIMEOUT)
-        if not host:
-            raise ValueError(address)
-        return host, int(port), max(0.0, timeout), max(0.0, check_timeout)
+        ports = os.environ.get("DIARCHY_SUNSHINE_PORTS")
+        return Readiness(
+            tuple(int(port) for port in ports.split(",")) if ports else sunshine_ports.TCP_PORTS,
+            os.environ.get("DIARCHY_SUNSHINE_BIND_HOST") or "0.0.0.0",
+            seconds("DIARCHY_SUNSHINE_PORT_WAIT", DEFAULT_PORT_WAIT),
+            seconds("DIARCHY_SUNSHINE_READY_TIMEOUT", DEFAULT_READY_TIMEOUT),
+            seconds("DIARCHY_SUNSHINE_START_BUDGET", DEFAULT_START_BUDGET),
+            seconds("DIARCHY_SUNSHINE_CHECK_TIMEOUT", DEFAULT_CHECK_TIMEOUT),
+        )
     except ValueError as error:
         raise AgentError("usage", "invalid Sunshine readiness configuration") from error
 
 
-def _wait_listening(host: str, port: int, timeout: float) -> None:
-    """`active` only means Sunshine's process forked; wait until it accepts TCP so the client's route probe succeeds."""
-    deadline = time.monotonic() + timeout
-    while True:
-        remaining = deadline - time.monotonic()
+def _bindable(host: str, port: int) -> bool:
+    """Whether a listener of Sunshine could bind `port` now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        # Sunshine's listeners set this: connections they closed themselves do not block, another socket does.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            socket.create_connection((host, port), timeout=max(0.05, min(1.0, remaining))).close()
-            return
+            probe.bind((host, port))
         except OSError:
-            pass
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise AgentError("service_failed", "Sunshine did not start listening")
-        time.sleep(min(0.2, remaining))
+            return False
+    return True
+
+
+def _busy_ports(config: Readiness, until: float) -> list[int]:
+    """The ports that cannot be bound, asked again until `until`."""
+    while True:
+        busy = [port for port in config.ports if not _bindable(config.bind_host, port)]
+        if not busy or time.monotonic() >= until:
+            return busy
+        time.sleep(0.2)
+
+
+def _listener(port: int) -> str | None:
+    """The program that listens on `port`, or `None` when none does."""
+    try:
+        result = common.run([common.resolve_bin("SS_BIN", "ss"), "-H", "-ltnp"])
+    except AgentError:
+        return None
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[3].endswith(f":{port}"):
+            owner = re.search(r'\(\("([^"]+)",pid=(\d+)', line)
+            return f"{owner[1]} (pid {owner[2]})" if owner else "a program of another user"
+    return None
+
+
+def _busy_port(port: int) -> AgentError:
+    message = f"TCP port {port}, which Sunshine needs, is busy"
+    holder = _listener(port)
+    if holder:
+        return AgentError("service_failed", f"{message}: {holder} listens on it. Stop that program, then start "
+                                            "Streaming again")
+    message += ": a connection of this host uses it. Try again in a minute"
+    command = sunshine_ports.reservation_command(power.proc_root())
+    if command:
+        message += f", or reserve Sunshine's ports once (needs root): {command}"
+    return AgentError("service_failed", message)
+
+
+def _require_free_ports(config: Readiness, deadline: float) -> None:
+    busy = _busy_ports(config, min(deadline, time.monotonic() + config.port_wait))
+    if busy:
+        raise _busy_port(busy[0])
+
+
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        return False
+    return True
+
+
+def _bind_failed() -> bool:
+    """Whether the journal of Sunshine's current invocation shows a server that could not bind."""
+    try:
+        invocation = common.systemctl_user(
+            "show", common.UNIT_STREAM_SUNSHINE, "--property=InvocationID", "--value").stdout.strip()
+        if not invocation:
+            return False
+        journal = common.run([common.resolve_bin("JOURNALCTL_BIN", "journalctl"), "--user",
+                              f"_SYSTEMD_INVOCATION_ID={invocation}", "--no-pager"])
+    except AgentError:
+        return False
+    return BIND_ERROR_RE.search(journal.stdout) is not None
+
+
+def _await_sunshine(config: Readiness, deadline: float) -> None:
+    """Wait until all of Sunshine's servers listen. `active` only means that its process forked, and Sunshine keeps
+    running when one server cannot bind: such a start is repeated, inside the same budget."""
+    for attempt in range(1, START_ATTEMPTS + 1):
+        until = min(deadline, time.monotonic() + config.ready_timeout)
+        while True:
+            silent = [port for port in config.ports if not _listening(port)]
+            failed = _bind_failed()
+            if not silent and not failed:
+                return
+            if failed or time.monotonic() >= until:
+                break
+            time.sleep(0.2)
+        if attempt == START_ATTEMPTS or time.monotonic() >= deadline:
+            break
+        _stop_units(common.UNIT_STREAM_SUNSHINE)
+        _require_free_ports(config, deadline)
+        _start_units("start", common.UNIT_STREAM_SUNSHINE)
+    common.systemctl_user("stop", common.UNIT_STREAM_SUNSHINE)  # its own listeners must not count as busy
+    busy = _busy_ports(config, 0)
+    if busy:
+        raise _busy_port(busy[0])
+    if failed:
+        raise AgentError("service_failed", "Sunshine could not bind one of its ports: another socket of this host "
+                                           "held it. Start Streaming again")
+    raise AgentError("service_failed", f"Sunshine did not start listening on TCP port {silent[0]}. Run: journalctl "
+                                       f"--user -u {common.UNIT_STREAM_SUNSHINE} -n 50")
 
 
 def _service_failed(action: str, unit: str, result) -> AgentError:
@@ -292,8 +401,11 @@ def _start(options: Options) -> dict:
     sunshine = common.home() / ".local/bin/sunshine"
     if not sunshine.is_file() or not os.access(sunshine, os.X_OK):
         raise AgentError("not_installed", "Sunshine is not installed")
-    host, port, timeout, check_timeout = _readiness_config()
+    config = _readiness_config()
+    deadline = time.monotonic() + config.budget
     common.require_hyprland_session()
+    if not common.unit_running(common.UNIT_STREAM_SUNSHINE):
+        _require_free_ports(config, deadline)  # before anything is changed
     kvm_was_running = common.unit_running(common.UNIT_KVM)
     if kvm_was_running:
         _stop_units(common.UNIT_KVM)
@@ -307,11 +419,11 @@ def _start(options: Options) -> dict:
         _start_units("start", common.UNIT_STREAM_DISPLAY, common.UNIT_STREAM_SUNSHINE)
         if not common.unit_active(common.UNIT_STREAM_DISPLAY) or not common.unit_active(common.UNIT_STREAM_SUNSHINE):
             raise AgentError("service_failed", "streaming service failed to start")
-        _wait_listening(host, port, timeout)
+        _await_sunshine(config, deadline)
     except BaseException:  # also an interrupted start must not leave windows on the headless output
         _roll_back_start(kvm_was_running)
         raise
-    encoder, codecs, warning = _logged_capabilities(check_timeout)
+    encoder, codecs, warning = _logged_capabilities(config.check_timeout)
     return {"service_active": True, "encoder": encoder, "codecs": codecs, "output": output, "warning": warning}
 
 
