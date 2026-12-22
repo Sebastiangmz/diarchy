@@ -97,6 +97,12 @@ class MetricsCase(AgentCase):
         write(self.home / ".config/systemd/user" / name, "[Service]\nExecStart=/bin/true")
 
     def metrics(self) -> dict:
+        # The fakes are whole interpreters, slow to start on a loaded machine: only `DeadlineTests` keeps the clock.
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(metrics, "COMMAND_DEADLINE_SECONDS", 30):
+            return metrics.collect()
+
+    def command(self) -> dict:
         result, body = self.agent("metrics")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual((body["ok"], body["command"]), (True, "metrics"))
@@ -106,7 +112,7 @@ class MetricsCase(AgentCase):
 class SystemFactTests(MetricsCase):
     def test_uptime_lid_battery_memory_disk_and_cpu_temperature(self) -> None:
         self.laptop()
-        body = self.metrics()
+        body = self.command()
         self.assertEqual(body["uptime_s"], 532800)
         self.assertIs(body["lid_closed"], True)
         self.assertEqual(body["battery"], {"percent": 71, "state": "charging", "ac": True})
@@ -221,7 +227,7 @@ class DeadlineTests(MetricsCase):
         self.tool("nvidia-smi", _HANG, "NVIDIA_SMI_BIN")
         self.tool("systemctl", _HANG, "SYSTEMCTL_BIN")
         started = time.monotonic()
-        body = self.metrics()
+        body = self.command()
         self.assertLess(time.monotonic() - started, 10)  # the tools sleep 30 s
         self.assertIsNone(body["services"])
         self.assertIsNone(body["gpus"][1]["util_pct"])
