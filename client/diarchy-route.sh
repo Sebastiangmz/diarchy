@@ -87,6 +87,28 @@ diarchy_lan_candidates() {
   done <"$file"
 }
 
+# The host's IPv4 addresses for Lan Mouse as "lan|tailscale ADDRESS" lines, LAN first, each once. Lan Mouse reads only
+# IP addresses (one name and it ignores its whole file), so a learned name is left out (its addresses are learned
+# too) and a configured name is resolved.
+diarchy_peer_addresses() {
+  local entry route_name host address seen=' '
+  for entry in $(diarchy_lan_candidates | sed 's/^/lan=/') "tailscale=$DIARCHY_TAILSCALE_HOST"; do
+    route_name=${entry%%=*}
+    host=${entry#*=}
+    [[ -n "$host" ]] || continue
+    if [[ ! "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+      [[ "$host" == "$DIARCHY_LAN_HOST" || "$host" == "$DIARCHY_TAILSCALE_HOST" ]] || continue
+      host=$("${DSCACHEUTIL_BIN:-/usr/bin/dscacheutil}" -q host -a name "$host" 2>/dev/null \
+        | awk '$1 == "ip_address:" { print $2 }') || continue
+    fi
+    for address in $host; do
+      case "$seen" in *" $address "*) continue ;; esac
+      seen+="$address "
+      printf '%s %s\n' "$route_name" "$address"
+    done
+  done
+}
+
 # 0: HOST offers the pinned key, or none is pinned yet. 1: HOST gave no key. 2: HOST has another key.
 _diarchy_route_identity() {
   local host=$1 offered key
