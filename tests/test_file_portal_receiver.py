@@ -8,12 +8,14 @@ import runpy
 import stat
 import sys
 import struct
+import subprocess
 import tempfile
 import unittest
 import textwrap
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIVER = ROOT / "client" / "diarchy-file-portal-receiver"
@@ -34,6 +36,16 @@ def decode_all(raw: bytes) -> list[dict]:
 
 
 class FilePortalReceiverTests(unittest.TestCase):
+    def test_a_child_that_exits_just_before_the_signal_is_no_error(self) -> None:
+        for script in (RECEIVER, RECEIVER.with_name("diarchy-file-portal-send")):
+            with self.subTest(script=script.name):
+                signal_group = runpy.run_path(str(script))["_signal_process_group"]
+                child = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True)
+                self.addCleanup(child.wait)
+                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # exited, not reaped
+                with mock.patch.object(child, "poll", return_value=None):  # it still ran when it was asked
+                    signal_group(child, signal.SIGTERM)
+
     def setUp(self) -> None:
         module = runpy.run_path(str(RECEIVER))
         self.module = module
