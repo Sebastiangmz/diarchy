@@ -249,7 +249,7 @@ class RouteSelectionTests(unittest.TestCase):
                 "-o", known_hosts[0],
                 "-o", "StrictHostKeyChecking=yes",
                 "-o", "BatchMode=yes",
-                "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveInterval=5",
                 "-o", "ServerAliveCountMax=3",
             ],
         )
