@@ -19,7 +19,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
 
     @Test func noConfigurationBeatsTheMode() {
         #expect(
-            StatusLine.make(config: nil, checklist: nil, mode: .kvm(degraded: false), error: nil) == "Not configured")
+            StatusLine.make(config: nil, checklist: nil, mode: .kvm, error: nil) == "Not configured")
     }
 
     @Test func failedConfigurationStepShowsNotConfigured() {
@@ -42,14 +42,8 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
 
     @Test func kvmEnabled() {
         #expect(
-            StatusLine.make(config: config, checklist: checklist(), mode: .kvm(degraded: false), error: nil)
+            StatusLine.make(config: config, checklist: checklist(), mode: .kvm, error: nil)
                 == "KVM active")
-    }
-
-    @Test func kvmDegraded() {
-        #expect(
-            StatusLine.make(config: config, checklist: checklist(), mode: .kvm(degraded: true), error: nil)
-                == "KVM degraded")
     }
 
     @Test func streaming() {
@@ -61,7 +55,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
     @Test func theModeShowsEvenWhenTheChecklistIsIncomplete() {
         let result = checklist([.pairing: .actionRequired])
         #expect(
-            StatusLine.make(config: config, checklist: result, mode: .kvm(degraded: false), error: nil)
+            StatusLine.make(config: config, checklist: result, mode: .kvm, error: nil)
                 == "KVM active")
     }
 
@@ -72,7 +66,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
     }
 
     @Test func errorBeatsEveryOtherState() {
-        let modes: [Mode] = [.off, .kvm(degraded: false), .kvm(degraded: true), .streaming, .transitioning]
+        let modes: [Mode] = [.off, .kvm, .streaming, .transitioning]
         for mode in modes {
             #expect(
                 StatusLine.make(config: config, checklist: checklist(), mode: mode, error: "boom") == "Error: boom")

@@ -186,9 +186,7 @@ private struct Script {
     var kvmStart = hostOK(Fixtures.kvmStart)
     var kvmOn = ok("Diarchy KVM: enabled\n")
     var kvmOff = ok("Diarchy KVM: disabled\n")
-    var kvmStatus = ok("Diarchy KVM: enabled (clipboard bridge: active, file portals: active)\n")
-    /// When set, the first `diarchy-kvm status` returns it and the next ones `kvmStatus`.
-    var firstKvmStatus: Result<CommandResult, CommandError>?
+    var kvmStatus = ok("Diarchy KVM: enabled\n")
     var streamStart = hostOK(Fixtures.streamStart)
     var streamStop = hostOK(Fixtures.streamStop)
     /// `nil` hands out `child`.
@@ -244,12 +242,6 @@ private func makeRig(
     runner.fake.when("diarchy-ssh", hostWords + ["stream", "stop"], return: script.streamStop)
     runner.fake.when("diarchy-kvm", ["on"], return: script.kvmOn)
     runner.fake.when("diarchy-kvm", ["off"], return: script.kvmOff)
-    if let first = script.firstKvmStatus {
-        let sequence = SpawnSequence()
-        runner.fake.when(
-            { ($0.executable as NSString).lastPathComponent == "diarchy-kvm" && $0.arguments == ["status"] && sequence.isFirst() },
-            return: first)
-    }
     runner.fake.when("diarchy-kvm", ["status"], return: script.kvmStatus)
     if let failure = script.spawnFailure {
         runner.fake.whenSpawn("diarchy-stream", [], fails: failure)
@@ -283,7 +275,7 @@ extension Rig {
     /// Drives the controller to `.kvm(false)` and forgets the setup traffic.
     fileprivate func inKVM() async {
         let snapshot = await controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(snapshot == ModeSnapshot(mode: .kvm))
         runner.clearLog()
         changes.clear()
     }
@@ -307,11 +299,11 @@ extension Rig {
     @Test func offToKVMRunsHostStartThenOnThenStatusAndPublishesTransitioningThenKVM() async {
         let rig = makeRig()
         let snapshot = await rig.controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false), error: nil))
+        #expect(snapshot == ModeSnapshot(mode: .kvm, error: nil))
         #expect(rig.labels == ["host kvm start", "diarchy-kvm on", "diarchy-kvm status"])
         #expect(
             rig.changes.snapshots == [
-                ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm(degraded: false)),
+                ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm),
             ])
         #expect(await rig.controller.snapshot == snapshot)
     }
@@ -359,15 +351,10 @@ extension Rig {
 
     @Test func kvmStatusExitingNonZeroAfterOnRollsBack() async {
         var script = Script()
-        script.kvmStatus = ok(
-            "Diarchy KVM: degraded (clipboard bridge: stopped, file portals: active)\n", exit: 1)
+        script.kvmStatus = ok("Diarchy KVM: disabled\n", exit: 1)
         let rig = makeRig(script)
         let snapshot = await rig.controller.setMode(.kvm)
-        #expect(
-            snapshot
-                == ModeSnapshot(
-                    mode: .off,
-                    error: "Diarchy KVM: degraded (clipboard bridge: stopped, file portals: active)"))
+        #expect(snapshot == ModeSnapshot(mode: .off, error: "Diarchy KVM: disabled"))
         #expect(rig.labels == ["host kvm start", "diarchy-kvm on", "diarchy-kvm status", "diarchy-kvm off"])
     }
 
@@ -417,18 +404,8 @@ extension Rig {
         let rig = makeRig(script)
         await rig.inKVM()
         let snapshot = await rig.controller.setMode(.off)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false), error: "off boom"))
+        #expect(snapshot == ModeSnapshot(mode: .kvm, error: "off boom"))
         #expect(rig.labels == ["diarchy-kvm off"])
-    }
-
-    @Test func kvmOffFailureKeepsTheDegradedFlag() async {
-        var script = Script()
-        script.kvmStatus = ok("Diarchy KVM: degraded (clipboard bridge: stopped, file portals: active)\n", exit: 1)
-        script.kvmOff = .failure(.timedOut(command: "diarchy-kvm"))
-        let rig = makeRig(script)
-        #expect(await rig.controller.refresh().mode == .kvm(degraded: true))
-        let snapshot = await rig.controller.setMode(.off)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: true), error: "diarchy-kvm did not respond in time"))
     }
 
     // MARK: → streaming
@@ -530,7 +507,7 @@ extension Rig {
         let rig = makeRig(script)
         await rig.inKVM()
         let snapshot = await rig.controller.setMode(.streaming)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false), error: "off boom"))
+        #expect(snapshot == ModeSnapshot(mode: .kvm, error: "off boom"))
         #expect(rig.labels == ["diarchy-kvm off"])
     }
 
@@ -660,10 +637,10 @@ extension Rig {
         let rig = makeRig()
         await rig.inStreaming()
         let snapshot = await rig.controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(snapshot == ModeSnapshot(mode: .kvm))
         #expect(rig.labels == ["host stream stop", "host kvm start", "diarchy-kvm on", "diarchy-kvm status"])
         #expect(rig.child.terminated)
-        #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm(degraded: false))])
+        #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm)])
     }
 
     @Test func streamStopFailureAbortsStreamingToKVM() async {
@@ -795,9 +772,9 @@ extension Rig {
         #expect(rig.runner.fake.spawns.isEmpty)
 
         gate.released.fire()
-        #expect(await first == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(await first == ModeSnapshot(mode: .kvm))
         #expect(rig.labels == ["host kvm start", "diarchy-kvm on", "diarchy-kvm status"])
-        #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm(degraded: false))])
+        #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm)])
     }
 
     @Test func settingTheCurrentModeIsANoOp() async {
@@ -807,7 +784,7 @@ extension Rig {
         #expect(rig.changes.snapshots.isEmpty)
 
         await rig.inKVM()
-        #expect(await rig.controller.setMode(.kvm) == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(await rig.controller.setMode(.kvm) == ModeSnapshot(mode: .kvm))
         #expect(rig.labels.isEmpty)
         #expect(rig.changes.snapshots.isEmpty)
 
@@ -820,25 +797,18 @@ extension Rig {
 
     // MARK: refresh
 
-    @Test func refreshDerivesEnabledAsKVMNotDegraded() async {
+    @Test func refreshDerivesEnabledAsKVM() async {
         let rig = makeRig()
         let snapshot = await rig.controller.refresh()
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(snapshot == ModeSnapshot(mode: .kvm))
         #expect(rig.labels == ["diarchy-kvm status"])
         #expect(await rig.controller.snapshot == snapshot)
         #expect(rig.changes.snapshots == [snapshot])
     }
 
-    @Test func refreshDerivesDegradedFromAnExitOneStatus() async {
-        var script = Script()
-        script.kvmStatus = ok("Diarchy KVM: degraded (clipboard bridge: stopped, file portals: active)\n", exit: 1)
-        let rig = makeRig(script)
-        #expect(await rig.controller.refresh() == ModeSnapshot(mode: .kvm(degraded: true)))
-    }
-
     @Test func refreshDerivesDisabledAsOff() async {
         var script = Script()
-        script.kvmStatus = ok("Diarchy KVM: disabled (clipboard bridge: stopped, file portals: stopped)\n", exit: 1)
+        script.kvmStatus = ok("Diarchy KVM: disabled\n", exit: 1)
         let rig = makeRig(script)
         #expect(await rig.controller.refresh() == ModeSnapshot(mode: .off))
     }
@@ -895,7 +865,7 @@ extension Rig {
         #expect(await rig.controller.waitUntilIdle() == ModeSnapshot(mode: .off))
         #expect(rig.labels.isEmpty)
         await rig.inKVM()
-        #expect(await rig.controller.waitUntilIdle() == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(await rig.controller.waitUntilIdle() == ModeSnapshot(mode: .kvm))
     }
 
     @Test func waitUntilIdleSuspendsUntilTheRunningTransitionSettles() async {
@@ -915,8 +885,8 @@ extension Rig {
             if parked == 3 { break }  // all three called in while the transition is still running
         }
         gate.released.fire()
-        #expect(await transition == ModeSnapshot(mode: .kvm(degraded: false)))
-        let settled = ModeSnapshot(mode: .kvm(degraded: false))
+        #expect(await transition == ModeSnapshot(mode: .kvm))
+        let settled = ModeSnapshot(mode: .kvm)
         #expect(await waiters == [settled, settled, settled])
         // The waiters ran no command of their own.
         #expect(rig.labels == ["host kvm start", "diarchy-kvm on", "diarchy-kvm status"])
@@ -955,75 +925,6 @@ extension Rig {
         #expect(await waited == ModeSnapshot(mode: .off))
     }
 
-    // MARK: Degraded KVM is repaired on select
-
-    private static let degradedStatus = ok(
-        "Diarchy KVM: degraded (clipboard bridge: stopped, file portals: stopped)\n", exit: 1)
-
-    /// First `diarchy-kvm status` reports degraded, later ones enabled (the state after the repair).
-    private func degradedRig(_ script: Script = Script()) -> Rig {
-        var script = script
-        script.firstKvmStatus = Self.degradedStatus
-        return makeRig(script)
-    }
-
-    @Test func selectingKVMWhileDegradedTurnsKVMOffThenRunsTheNormalSequence() async {
-        let rig = degradedRig()
-        #expect(await rig.controller.refresh() == ModeSnapshot(mode: .kvm(degraded: true)))
-        rig.runner.clearLog()
-        rig.changes.clear()
-        let snapshot = await rig.controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false)))
-        #expect(
-            rig.labels == ["diarchy-kvm off", "host kvm start", "diarchy-kvm on", "diarchy-kvm status"])
-        #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .kvm(degraded: false))])
-    }
-
-    @Test func degradedRepairStopsWhenKVMOffFailsAndStaysDegraded() async {
-        var script = Script()
-        script.kvmOff = ok(stderr: "off boom\n", exit: 1)
-        let rig = degradedRig(script)
-        _ = await rig.controller.refresh()
-        rig.runner.clearLog()
-        let snapshot = await rig.controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: true), error: "off boom"))
-        #expect(rig.labels == ["diarchy-kvm off"])
-    }
-
-    @Test func degradedRepairEndsOffWhenTheHostStartFailsAfterwards() async {
-        var script = Script()
-        script.kvmStart = hostFailure(
-            code: "service_failed", message: "diarchy-kvm.service failed to start", command: "kvm start")
-        let rig = degradedRig(script)
-        _ = await rig.controller.refresh()
-        rig.runner.clearLog()
-        let snapshot = await rig.controller.setMode(.kvm)
-        #expect(
-            snapshot
-                == ModeSnapshot(
-                    mode: .off, error: "A service failed on the host: diarchy-kvm.service failed to start"))
-        #expect(rig.labels == ["diarchy-kvm off", "host kvm start"])
-    }
-
-    @Test func degradedRepairRollsBackWhenKVMOnFailsAfterwards() async {
-        var script = Script()
-        script.kvmOn = Self.kvmOnBoom
-        let rig = degradedRig(script)
-        _ = await rig.controller.refresh()
-        rig.runner.clearLog()
-        let snapshot = await rig.controller.setMode(.kvm)
-        #expect(snapshot == ModeSnapshot(mode: .off, error: "kvm on boom"))
-        #expect(rig.labels == ["diarchy-kvm off", "host kvm start", "diarchy-kvm on", "diarchy-kvm off"])
-    }
-
-    @Test func selectingOffWhileDegradedStillJustTurnsKVMOff() async {
-        let rig = degradedRig()
-        _ = await rig.controller.refresh()
-        rig.runner.clearLog()
-        #expect(await rig.controller.setMode(.off) == ModeSnapshot(mode: .off))
-        #expect(rig.labels == ["diarchy-kvm off"])
-    }
-
     // MARK: Streaming needs the Mac side
 
     private static let mirrorPath = "/tmp/diarchy-home/.local/bin/diarchy-stream"
@@ -1044,7 +945,7 @@ extension Rig {
         let rig = makeRig(isExecutable: { $0 != Self.moonlightPath })
         await rig.inKVM()
         let snapshot = await rig.controller.setMode(.streaming)
-        #expect(snapshot == ModeSnapshot(mode: .kvm(degraded: false), error: Self.notInstalled))
+        #expect(snapshot == ModeSnapshot(mode: .kvm, error: Self.notInstalled))
         #expect(rig.labels.isEmpty)
     }
 
@@ -1175,8 +1076,8 @@ private final class PairObserver: @unchecked Sendable {  // every access holds `
         #expect(rig.labels == Self.kvmBack)
         #expect(result.suspended == ModeSnapshot(mode: .off))
         #expect(result.pairing == .success(.paired))
-        #expect(result.restored == ModeSnapshot(mode: .kvm(degraded: false)))
-        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(result.restored == ModeSnapshot(mode: .kvm))
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .kvm))
     }
 
     @Test func kvmIsBroughtBackAfterAFailedPairingToo() async {
@@ -1186,7 +1087,7 @@ private final class PairObserver: @unchecked Sendable {  // every access holds `
         let (result, _) = await run(rig, from: .kvm, pairing: .failure(failure))
         #expect(result.pairing == .failure(failure))
         #expect(rig.labels == Self.kvmBack)
-        #expect(result.restored == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(result.restored == ModeSnapshot(mode: .kvm))
     }
 
     @Test func anAlreadyPairedResultAlsoBringsKVMBack() async {
@@ -1194,7 +1095,7 @@ private final class PairObserver: @unchecked Sendable {  // every access holds `
         await rig.inKVM()
         let (result, _) = await run(rig, from: .kvm, pairing: .success(.alreadyPaired))
         #expect(result.pairing == .success(.alreadyPaired))
-        #expect(result.restored == ModeSnapshot(mode: .kvm(degraded: false)))
+        #expect(result.restored == ModeSnapshot(mode: .kvm))
     }
 
     @Test func aKVMThatCannotBeSwitchedOffRunsNoPairingAndNoRestore() async {

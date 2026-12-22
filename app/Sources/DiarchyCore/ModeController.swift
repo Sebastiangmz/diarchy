@@ -2,7 +2,7 @@ import Foundation
 
 public enum Mode: Equatable, Sendable {
     case off
-    case kvm(degraded: Bool)
+    case kvm
     case streaming
     case transitioning
 }
@@ -123,15 +123,14 @@ public actor ModeController {
         return finish(outcome)
     }
 
-    /// The first line is `Diarchy KVM: <enabled|degraded|disabled> (…)`; the exit code is not consulted because
-    /// `degraded` and `disabled` exit 1.
+    /// The first line is `Diarchy KVM: <enabled|disabled>`; the exit code is not consulted because `disabled`
+    /// exits 1.
     private static func derive(from result: CommandResult) -> Outcome {
         let prefix = "Diarchy KVM:"
         let firstLine = result.stdout.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         if firstLine.hasPrefix(prefix) {
             switch firstLine.dropFirst(prefix.count).split(whereSeparator: \.isWhitespace).first {
-            case "enabled": return Outcome(mode: .kvm(degraded: false))
-            case "degraded": return Outcome(mode: .kvm(degraded: true))
+            case "enabled": return Outcome(mode: .kvm)
             case "disabled": return Outcome(mode: .off)
             default: break
             }
@@ -144,7 +143,9 @@ public actor ModeController {
     public func setMode(_ target: ModeTarget) async -> ModeSnapshot {
         let from = mode
         let retryStop = target == .off && pendingStop
-        guard from != .transitioning, retryStop || !Self.reaches(target, from: from) else { return snapshot }
+        guard from != .transitioning, retryStop || !ModeAvailability.isNoOp(current: from, target: target) else {
+            return snapshot
+        }
         begin()
         let outcome: Outcome
         switch target {
@@ -153,14 +154,6 @@ public actor ModeController {
         case .streaming: outcome = await goStreaming(from: from)
         }
         return finish(outcome)
-    }
-
-    /// `.kvm(degraded: true)` does not count as reached: selecting KVM repairs it.
-    private static func reaches(_ target: ModeTarget, from mode: Mode) -> Bool {
-        switch (target, mode) {
-        case (.off, .off), (.kvm, .kvm(degraded: false)), (.streaming, .streaming): true
-        default: false
-        }
     }
 
     private struct Outcome {
@@ -180,14 +173,9 @@ public actor ModeController {
     }
 
     private func goKVM(from: Mode) async -> Outcome {
-        switch from {
-        case .streaming:
+        if from == .streaming {
             let stopped = await stopStreaming()
             if stopped.error != nil { return stopped }
-        case .kvm(degraded: true):
-            // A half-running KVM is repaired by the normal sequence on a clean slate.
-            if let failure = await runChecked("diarchy-kvm", ["off"]) { return Outcome(mode: from, error: failure) }
-        case .off, .kvm(degraded: false), .transitioning: break
         }
         return await enableKVM()
     }
@@ -213,7 +201,7 @@ public actor ModeController {
         }
         var failure = await runChecked("diarchy-kvm", ["on"])
         if failure == nil { failure = await runChecked("diarchy-kvm", ["status"]) }
-        guard let failure else { return Outcome(mode: .kvm(degraded: false)) }
+        guard let failure else { return Outcome(mode: .kvm) }
         if let rollback = await runChecked("diarchy-kvm", ["off"]) {
             return Outcome(mode: .off, error: "\(failure) (diarchy-kvm off also failed: \(rollback))")
         }

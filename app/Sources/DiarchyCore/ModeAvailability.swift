@@ -22,11 +22,11 @@ public enum ModeAvailability {
         return (false, "Complete the setup (\(step.title)): \(step.message)")
     }
 
-    /// Choosing `target` while `current` runs changes nothing: the mode already runs and is healthy. A degraded KVM is
-    /// not a no-op, because selecting KVM again repairs it; `.transitioning` is never one.
+    /// Choosing `target` while `current` runs changes nothing: the mode already runs. `.transitioning` is never a
+    /// no-op.
     public static func isNoOp(current: Mode, target: ModeTarget) -> Bool {
         switch (current, target) {
-        case (.off, .off), (.kvm(degraded: false), .kvm), (.streaming, .streaming): true
+        case (.off, .off), (.kvm, .kvm), (.streaming, .streaming): true
         default: false
         }
     }
@@ -46,8 +46,7 @@ public enum ModeAvailability {
 
     /// Whether the picker's segment for `target` can be chosen. `Off` always can: it only runs local commands,
     /// and the user must be able to stop a running mode whatever the checklist says. KVM and streaming need a
-    /// configuration and a complete checklist; the mode that already runs counts as chosen, not as a switch (and a
-    /// degraded KVM can be chosen again to repair it).
+    /// configuration and a complete checklist; the mode that already runs counts as chosen, not as a switch.
     public static func isSelectable(
         _ target: ModeTarget, config: DiarchyConfig?, checklist: ChecklistResult?, mode: Mode
     ) -> Bool {

@@ -281,7 +281,7 @@ final class AppModel {
             lastError = failure
             return
         }
-        guard case .kvm = mode.mode else { return }
+        guard mode.mode == .kvm else { return }
         guard settled(await backend.controller.setMode(.off), expecting: .off) else { return }
         _ = settled(await backend.controller.setMode(.kvm), expecting: .kvm)
     }
