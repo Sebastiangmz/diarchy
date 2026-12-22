@@ -57,6 +57,12 @@ import os, sys
 raise SystemExit(0 if sys.argv[-2] in os.environ['FAKE_REACHABLE'].split(',') else 1)
 """
 
+# The host answers the identity check with the pinned key.
+FAKE_KEYSCAN = f"""#!/bin/sh
+for host; do :; done
+echo "$host ssh-ed25519 {KEY_B64}"
+"""
+
 
 class Result:
     def __init__(
@@ -103,7 +109,7 @@ def run_diarchy_ssh(
 ) -> Result:
     with tempfile.TemporaryDirectory() as temp_dir:
         temp = Path(temp_dir)
-        fakes = {"ssh": FAKE_SSH, "ping": FAKE_PING, "route": FAKE_ROUTE, "nc": FAKE_NC}
+        fakes = {"ssh": FAKE_SSH, "ping": FAKE_PING, "route": FAKE_ROUTE, "nc": FAKE_NC, "keyscan": FAKE_KEYSCAN}
         for name, body in fakes.items():
             path = temp / name
             path.write_text(body)
@@ -130,6 +136,7 @@ def run_diarchy_ssh(
                 "PING_BIN": str(temp / "ping"),
                 "ROUTE_BIN": str(temp / "route"),
                 "CONNECT_BIN": str(temp / "nc"),
+                "SSH_KEYSCAN_BIN": str(temp / "keyscan"),
                 "FAKE_REACHABLE": ",".join(reachable),
                 "FAKE_ARGV": str(argv_file),
                 "FAKE_STDIN": str(stdin_file),
@@ -314,6 +321,7 @@ class DiarchySshTests(unittest.TestCase):
     def test_unwritable_tmpdir_exits_255(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             env = {k: v for k, v in os.environ.items() if not k.startswith("DIARCHY_")}
+            env["HOME"] = temp_dir
             env["TMPDIR"] = str(Path(temp_dir) / "missing")
             completed = subprocess.run(
                 [str(DIARCHY_SSH), "--", "true"],

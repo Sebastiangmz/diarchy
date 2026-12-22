@@ -125,6 +125,12 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         return path
 
     def _write_tool_stubs(self) -> None:
+        # The LAN host answers the route's identity check with the pinned key.
+        self.ssh_keyscan = self._write_executable(
+            "ssh-keyscan",
+            "#!/bin/sh\nfor host; do :; done\n"
+            "echo \"$host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n",
+        )
         self.uname = self._write_executable(
             "uname",
             "#!/usr/bin/env bash\n[[ ${1:-} == -s ]] && { printf 'Darwin\\n'; exit 0; }\n[[ ${1:-} == -m ]] && { printf 'arm64\\n'; exit 0; }\nprintf 'Darwin\\n'\n",
@@ -464,6 +470,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             "ROUTE_BIN": str(self.route),
             "CONNECT_BIN": str(self.nc),
             "SSH_BIN": str(self.ssh),
+            "SSH_KEYSCAN_BIN": str(self.ssh_keyscan),
             "WL_PASTE_BIN": str(self.wl_paste),
             "WL_COPY_BIN": str(self.wl_copy),
             "PBCOPY_BIN": str(self.pbcopy),
@@ -561,6 +568,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             bin_dir / "diarchy-route.sh",
             bin_dir / "diarchy-config.sh",
             bin_dir / "diarchy-ssh",
+            bin_dir / "diarchy-lan-learn",
+            bin_dir / "diarchy-terminal",
             bin_dir / "diarchy-host-key",
             bin_dir / "diarchy-clipboard-file-transfer-client-doctor",
             bin_dir / "diarchy-file-portal-receiver",
@@ -723,6 +732,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             self.home / ".local/bin/diarchy-route.sh": CLIENT / "diarchy-route.sh",
             self.home / ".local/bin/diarchy-config.sh": CLIENT / "diarchy-config.sh",
             self.home / ".local/bin/diarchy-ssh": CLIENT / "diarchy-ssh",
+            self.home / ".local/bin/diarchy-lan-learn": CLIENT / "diarchy-lan-learn",
+            self.home / ".local/bin/diarchy-terminal": CLIENT / "diarchy-terminal",
             self.home / ".local/bin/diarchy-host-key": CLIENT / "diarchy-host-key",
             self.home / ".local/bin/diarchy-clipboard-file-transfer-client-doctor": CLIENT_DOCTOR,
             self.home / ".local/bin/diarchy-file-portal-receiver": FILE_PORTAL_RECEIVER,
@@ -859,7 +870,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for fail_tool in ("osacompile", "swiftc", "plistbuddy", "codesign", "final-move"):
             with self.subTest(fail_tool=fail_tool):
                 self.assert_client_install_failure_rolls_back(fail_tool)
-        for commit_operation in range(1, 12):
+        for commit_operation in range(1, 14):
             with self.subTest(commit_operation=commit_operation):
                 self.assert_client_install_failure_rolls_back(fail_commit_after=commit_operation)
         self.assert_client_install_failure_rolls_back(fail_commit_after=4, custom_bin=True)
@@ -1334,7 +1345,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                     self.assertNotIn(" -i ", result.stderr)
 
     def test_client_doctor_requires_config_loader_and_diarchy_ssh_installed(self) -> None:
-        for name, label in (("diarchy-config.sh", "Config loader"), ("diarchy-ssh", "SSH wrapper")):
+        for name, label in (("diarchy-config.sh", "Config loader"), ("diarchy-ssh", "SSH wrapper"),
+                            ("diarchy-lan-learn", "LAN address learner"), ("diarchy-terminal", "Host terminal")):
             with self.subTest(name=name):
                 home = self.home_for(f"doctor-missing-{name}")
                 (home / ".local" / "bin" / name).chmod(0o644)

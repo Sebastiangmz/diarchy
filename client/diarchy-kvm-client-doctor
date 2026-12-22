@@ -38,14 +38,17 @@ if ! load_reason=$(diarchy_config_load 2>&1 >/dev/null); then
 fi
 diarchy_config_load
 side=$DIARCHY_KVM_SIDE
-LAN_HOST=$DIARCHY_LAN_HOST
-TAILSCALE_HOST=$DIARCHY_TAILSCALE_HOST
-# Same rendering as diarchy-kvm-configure: configured hosts only, LAN first.
+ROUTE_SH=${DIARCHY_ROUTE_SH:-$script_dir/diarchy-route.sh}
+[[ -r $ROUTE_SH ]] || fail "cannot read route library: $ROUTE_SH"
+# shellcheck source=diarchy-route.sh
+source "$ROUTE_SH"
+# Same addresses as diarchy-kvm-configure renders.
+peers=$(diarchy_peer_addresses)
 expected_ips=
-for host in "$LAN_HOST" "$TAILSCALE_HOST"; do
-  [[ -n $host ]] || continue
-  expected_ips=${expected_ips:+$expected_ips, }\"$host\"
-done
+while read -r _ address; do
+  [[ -n $address ]] || continue
+  expected_ips=${expected_ips:+$expected_ips, }\"$address\"
+done <<<"$peers"
 # Lan Mouse stores fingerprints lowercase; diarchy.conf holds them uppercase.
 expected_fingerprint=$(printf '%s' "${DIARCHY_HOST_FINGERPRINT:-}" | tr '[:upper:]' '[:lower:]')
 
@@ -93,13 +96,14 @@ for _ in {1..25}; do
   pid_csv=${pids//$'\n'/,}
   sockets=$("$LSOF_BIN" -nP -a -p "$pid_csv" -iUDP 2>/dev/null || true)
 
-  if [[ -n $LAN_HOST ]] && grep -Fq -- "->${LAN_HOST}:${PORT}" <<<"$sockets"; then
-    route=lan
-    break
-  elif [[ -n $TAILSCALE_HOST ]] && grep -Fq -- "->${TAILSCALE_HOST}:${PORT}" <<<"$sockets"; then
-    route=tailscale
-    break
-  elif grep -Eq "UDP .*:${PORT}([[:space:]]|$)" <<<"$sockets"; then
+  while read -r peer_route address; do
+    if [[ -n $address ]] && grep -Fq -- "->${address}:${PORT}" <<<"$sockets"; then
+      route=$peer_route
+      break
+    fi
+  done <<<"$peers"
+  [[ $route == none ]] || break
+  if grep -Eq "UDP .*:${PORT}([[:space:]]|$)" <<<"$sockets"; then
     route=idle
     break
   fi
