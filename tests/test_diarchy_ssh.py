@@ -57,10 +57,10 @@ import os, sys
 raise SystemExit(0 if sys.argv[-2] in os.environ['FAKE_REACHABLE'].split(',') else 1)
 """
 
-# The host answers the identity check with the pinned key.
+# A reachable host answers the identity check with the pinned key.
 FAKE_KEYSCAN = f"""#!/bin/sh
 for host; do :; done
-echo "$host ssh-ed25519 {KEY_B64}"
+case ",$FAKE_REACHABLE," in *",$host,"*) echo "$host ssh-ed25519 {KEY_B64}" ;; *) exit 1 ;; esac
 """
 
 

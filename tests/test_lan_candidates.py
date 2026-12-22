@@ -20,6 +20,7 @@ OTHER_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIOTHEROTHEROTHEROTHEROTHEROTHEROTHEROTHEROT
 # The network tools are shell scripts: the timing tests must not pay an interpreter start-up per probe.
 # nc (-z -G 1 -w 1 HOST PORT) answers for the hosts in FAKE_UP; a dead host takes the whole connect limit.
 FAKE_NC = """#!/bin/sh
+echo "nc $6" >>"$FAKE_LOG"
 case " $FAKE_UP " in *" $6 "*) exit 0 ;; esac
 sleep "${FAKE_DEAD_SECONDS:-$3}"
 exit 1
@@ -92,6 +93,10 @@ class RouteCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
+    def connections(self) -> list[str]:
+        """The connections made to the ssh port, as "tool host". None of them ever authenticates."""
+        return sorted(f"{line.split()[0]} {line.split()[-1]}" for line in self.log.read_text().splitlines())
+
 
 class CandidateTests(RouteCase):
     def candidates(self) -> list[str]:
@@ -158,10 +163,39 @@ class SelectionTests(RouteCase):
         self.assertEqual(self.chosen(up=f"{LAN} {TAILSCALE}"), f"lan {LAN}")
         self.assertNotIn("keyscan", self.log.read_text())
 
-    def test_identity_scan_is_limited_to_two_seconds_on_the_ssh_port(self) -> None:
+    def test_identity_scan_is_limited_to_one_second_on_the_ssh_port(self) -> None:
         self.pin()
         self.chosen(up=LAN, keys=f"{LAN}={HOST_KEY}")
-        self.assertIn(f"keyscan -T 2 -t ed25519 -p 22 {LAN}\n", self.log.read_text())
+        self.assertIn(f"keyscan -T 1 -t ed25519 -p 22 {LAN}\n", self.log.read_text())
+
+    def test_with_a_pinned_key_a_lan_host_gets_one_connection(self) -> None:
+        # sshd penalises each connection that never authenticates. The scan alone shows the host answers: nc is
+        # down for the LAN address here.
+        self.pin()
+        self.assertEqual(self.chosen(up=TAILSCALE, keys=f"{LAN}={HOST_KEY}"), f"lan {LAN}")
+        self.assertEqual(self.connections(), [f"keyscan {LAN}", f"nc {TAILSCALE}"])
+
+    def test_a_lan_host_behind_a_tunnel_is_not_scanned(self) -> None:
+        # The fake route sends 100.* through a tunnel.
+        self.pin()
+        self.config(lan="100.64.0.20")
+        self.assertEqual(self.chosen(up=TAILSCALE, keys=f"100.64.0.20={HOST_KEY}"), f"tailscale {TAILSCALE}")
+        self.assertEqual(self.connections(), [f"nc {TAILSCALE}"])
+
+    def test_a_name_is_not_probed_while_an_address_is_usable(self) -> None:
+        self.pin()
+        self.config(lan="host.example.com")
+        self.learned(LAN, LEARNED, "lab.example.com")
+        keys = f"host.example.com={HOST_KEY} {LAN}={HOST_KEY} {LEARNED}={HOST_KEY} lab.example.com={HOST_KEY}"
+        self.assertEqual(self.chosen(up=TAILSCALE, keys=keys), f"lan {LAN}")
+        self.assertEqual(self.connections(), [f"keyscan {LAN}", f"keyscan {LEARNED}", f"nc {TAILSCALE}"])
+
+    def test_a_name_is_probed_when_no_address_is_usable(self) -> None:
+        self.pin()
+        self.learned("lab.example.com")
+        keys = f"{LAN}={OTHER_KEY} lab.example.com={HOST_KEY}"
+        self.assertEqual(self.chosen(up=TAILSCALE, keys=keys), "lan lab.example.com")
+        self.assertEqual(self.connections(), [f"keyscan {LAN}", "keyscan lab.example.com", f"nc {TAILSCALE}"])
 
     def test_forced_lan_considers_learned_hosts(self) -> None:
         self.config(lan="")
