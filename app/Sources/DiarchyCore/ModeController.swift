@@ -39,6 +39,8 @@ public actor ModeController {
     private let now: @Sendable () -> ContinuousClock.Instant
     private let onChange: @Sendable (ModeSnapshot) -> Void
     private let windowActivator: any StreamWindowActivating
+    private let screen: @Sendable () async -> ScreenFacts?
+    private let decodesAV1: Bool
 
     private var mode: Mode = .off
     private var error: String?
@@ -73,7 +75,9 @@ public actor ModeController {
         isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         onChange: @escaping @Sendable (ModeSnapshot) -> Void = { _ in },
-        windowActivator: any StreamWindowActivating = NoWindowActivation()
+        windowActivator: any StreamWindowActivating = NoWindowActivation(),
+        screen: @escaping @Sendable () async -> ScreenFacts? = { nil },
+        decodesAV1: Bool = false
     ) {
         self.paths = paths
         self.runner = runner
@@ -83,6 +87,8 @@ public actor ModeController {
         self.now = now
         self.onChange = onChange
         self.windowActivator = windowActivator
+        self.screen = screen
+        self.decodesAV1 = decodesAV1
     }
 
     public var snapshot: ModeSnapshot { ModeSnapshot(mode: mode, error: error) }
@@ -208,19 +214,31 @@ public actor ModeController {
         return Outcome(mode: .off, error: failure)
     }
 
-    /// `diarchy-host stream start` → spawn `diarchy-stream`; either failing stops the host stream again.
+    /// `diarchy-host stream start` → spawn `diarchy-stream`; either failing stops the host stream again. Both ends
+    /// get the same picture: the host as flags, `diarchy-stream` in its environment (which wins over the file).
     private func startStreaming() async -> Outcome {
+        // An absent, unreadable or invalid file gives the defaults (`diarchy-stream` then reports the file itself).
+        let config = (try? ConfigStore(url: paths.configURL).load()) ?? DiarchyConfig(sshUser: "")
+        let profile = StreamDisplayProfile(config: config, screen: await screen())
+        let started: StreamStartResult
         do throws(HostAgentError) {
-            try await agent.streamStart(output: streamOutput())
+            started = try await agent.streamStart(
+                StreamStartOptions(
+                    output: config.streamOutput, mode: profile.mode, scale: profile.scale, audio: config.streamAudio))
         } catch {
             _ = await streamStopFailure()  // best effort: the start error is the one that matters
             return Outcome(mode: .off, error: error.userMessage)
         }
 
+        var environment = ProcessInfo.processInfo.environment
+        environment["DIARCHY_STREAM_RESOLUTION"] = profile.mode.resolution
+        environment["DIARCHY_STREAM_FPS"] = String(profile.mode.fps)
+        environment["DIARCHY_STREAM_CODEC"] =
+            config.streamCodec.decided(hostCodecs: started.codecs, decodesAV1: decodesAV1).rawValue
         let process: any ChildProcess
         do {
             process = try runner.spawn(
-                executable: paths.localBin("diarchy-stream"), arguments: [], environment: nil)
+                executable: paths.localBin("diarchy-stream"), arguments: [], environment: environment)
         } catch {
             var message = "Could not start diarchy-stream: \(Self.describe(error))"
             if let stopFailure = await streamStopFailure() {
@@ -342,13 +360,6 @@ public actor ModeController {
     /// not wait for it, so the host stream stops even when the app exits first.
     public func spawnDetachedStreamStop() {
         agent.spawnDetachedStreamStop()
-    }
-
-    /// The `DIARCHY_STREAM_OUTPUT` value for `diarchy-host stream start --output`. An absent, unreadable or invalid
-    /// file gives `auto`, so the host picks the output itself.
-    private func streamOutput() -> String {
-        let config = try? ConfigStore(url: paths.configURL).load()
-        return config?.streamOutput ?? "auto"
     }
 
     private static func describe(_ error: any Error) -> String {

@@ -45,9 +45,9 @@ private final class ScriptedRunner: CommandRunner, @unchecked Sendable {  // eve
     static func label(_ executable: String, _ arguments: [String]) -> String {
         let name = (executable as NSString).lastPathComponent
         if name == "diarchy-ssh", arguments.count >= 2, arguments[0] == "--", arguments[1] == "~/.local/bin/diarchy-host" {
-            // The stream output flag is not part of the event name; its own test checks it.
+            // The stream start flags are not part of the event name; their own tests check them.
             var words = Array(arguments.dropFirst(2))
-            if let flag = words.firstIndex(of: "--output"), flag + 1 < words.count { words.removeSubrange(flag...flag + 1) }
+            if words.starts(with: ["stream", "start"]) { words = ["stream", "start"] }
             return (["host"] + words).joined(separator: " ")
         }
         return ([name] + arguments).joined(separator: " ")
@@ -238,7 +238,8 @@ private func makeRig(
     let log = EventLog()
     let changes = ChangeRecorder()
     runner.fake.when("diarchy-ssh", hostWords + ["kvm", "start"], return: script.kvmStart)
-    runner.fake.when("diarchy-ssh", hostWords + ["stream", "start", "--output", "auto"], return: script.streamStart)
+    runner.fake.when(
+        { $0.arguments.starts(with: hostWords + ["stream", "start"]) }, return: script.streamStart)
     runner.fake.when("diarchy-ssh", hostWords + ["stream", "stop"], return: script.streamStop)
     runner.fake.when("diarchy-kvm", ["on"], return: script.kvmOn)
     runner.fake.when("diarchy-kvm", ["off"], return: script.kvmOff)
@@ -415,10 +416,7 @@ extension Rig {
         let snapshot = await rig.controller.setMode(.streaming)
         #expect(snapshot == ModeSnapshot(mode: .streaming))
         #expect(rig.labels == ["host stream start", "spawn diarchy-stream"])
-        #expect(
-            rig.runner.fake.spawns == [
-                .init(executable: "/tmp/diarchy-home/.local/bin/diarchy-stream", arguments: [], environment: nil)
-            ])
+        #expect(rig.runner.fake.spawns.map(\.commandLine) == ["/tmp/diarchy-home/.local/bin/diarchy-stream"])
         #expect(rig.changes.snapshots == [ModeSnapshot(mode: .transitioning), ModeSnapshot(mode: .streaming)])
         #expect(!rig.child.terminated)
     }

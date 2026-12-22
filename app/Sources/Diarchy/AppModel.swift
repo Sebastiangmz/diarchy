@@ -94,7 +94,8 @@ final class AppModel {
             paths: paths, runner: runner, agent: HostAgentClient(runner: runner, paths: paths),
             onChange: { continuation.yield($0) },
             windowActivator: MoonlightWindowActivator(
-                runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }))
+                runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }),
+            screen: { await MacHardware.screenFacts() }, decodesAV1: MacHardware.decodesAV1)
         backend = Backend(
             paths: paths, store: ConfigStore(url: paths.configURL), runner: runner, controller: controller)
         Task { [weak self] in

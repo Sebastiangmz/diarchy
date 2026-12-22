@@ -63,17 +63,30 @@ public struct HostAgentClient: Sendable {
         }
     }
 
-    /// `output` is `auto` or a Hyprland connector name; it becomes `--output <output>`.
-    public func streamStart(output: String) async throws(HostAgentError) {
-        guard Self.isStreamOutput(output) else {
-            throw .invalidArgument("The stream output must be \"auto\" or a monitor name such as DP-1")
+    @discardableResult
+    public func streamStart(_ options: StreamStartOptions) async throws(HostAgentError) -> StreamStartResult {
+        guard Self.isStreamOutput(options.output) else {
+            throw .invalidArgument("The stream output must be \"auto\", \"virtual\" or a monitor name such as DP-1")
         }
+        var flags = ["--output", options.output]
+        if let mode = options.mode {
+            guard (640...7680).contains(mode.width), (480...4320).contains(mode.height), (24...240).contains(mode.fps)
+            else {
+                throw .invalidArgument(
+                    "The host cannot stream \(mode.resolution) at \(mode.fps) FPS. Choose a resolution between 640x480 "
+                        + "and 7680x4320 in Settings › Streaming.")
+            }
+            flags += ["--mode", "\(mode.resolution)@\(mode.fps)"]
+        }
+        if let scale = options.scale { flags += ["--scale", scale.rawValue] }
+        if let audio = options.audio { flags += ["--audio", audio ? "on" : "off"] }
         let payload = try await call(
-            ["stream", "start"], flags: ["--output", output], timeout: startTimeout, as: ServicePayload.self
+            ["stream", "start"], flags: flags, timeout: startTimeout, as: StreamStartPayload.self
         ).payload
         guard payload.serviceActive else {
             throw .malformedOutput("diarchy-host stream start reported service_active=false")
         }
+        return StreamStartResult(encoder: payload.encoder, codecs: payload.codecs, output: payload.output)
     }
 
     /// The host's view of the machine: monitors, GPUs, encoder, installed tools. `rawJSON` keeps the whole line.
@@ -142,6 +155,12 @@ public struct HostAgentClient: Sendable {
     private struct AuthorizedPayload: Decodable { var authorized: String? }
     private struct ServicePayload: Decodable { var serviceActive: Bool }
     private struct PairPayload: Decodable { var paired: Bool }
+    private struct StreamStartPayload: Decodable {
+        var serviceActive: Bool
+        var encoder: String?
+        var codecs: [String]
+        var output: String
+    }
 
     /// Runs `diarchy-host <words> <flags>` and decodes the payload of its success envelope.
     /// `words` is the subcommand (used in timeout messages); `flags` are validated arguments appended after it.
