@@ -231,7 +231,8 @@ private final class RecordingActivator: StreamWindowActivating, @unchecked Senda
 private func makeRig(
     _ script: Script = Script(), instantSleep: Bool = false, clock: FakeClock = FakeClock(),
     isExecutable: @escaping @Sendable (String) -> Bool = { _ in true },
-    windowActivator: any StreamWindowActivating = NoWindowActivation()
+    windowActivator: any StreamWindowActivating = NoWindowActivation(),
+    beforeStreamRestart: @escaping @Sendable () async -> Void = {}
 ) -> Rig {
     let runner = ScriptedRunner()
     let child = script.child
@@ -268,7 +269,8 @@ private func makeRig(
         isExecutable: isExecutable,
         now: { clock.now },
         onChange: { changes.record($0) },
-        windowActivator: windowActivator)
+        windowActivator: windowActivator,
+        beforeStreamRestart: beforeStreamRestart)
     return Rig(runner: runner, child: child, controller: controller, changes: changes, log: log, clock: clock)
 }
 
@@ -1033,6 +1035,170 @@ extension Rig {
         await rig.inStreaming()
         rig.clock.advance(by: .seconds(1))
         #expect(await rig.controller.setMode(.off) == ModeSnapshot(mode: .off))
+    }
+}
+
+// MARK: - A stream broken by sleep
+
+@Suite(.timeLimit(.minutes(1))) struct StreamWakeRestartTests {
+    private static let restart = ["host stream start", "spawn diarchy-stream"]
+
+    /// A stream whose first Moonlight is `first`; a restart gets the rig's `child`.
+    private func streaming(
+        _ first: FakeChildProcess, script: Script = Script(),
+        beforeStreamRestart: @escaping @Sendable () async -> Void = {}
+    ) async -> Rig {
+        var script = script
+        script.firstChild = first
+        let rig = makeRig(script, beforeStreamRestart: beforeStreamRestart)
+        await rig.inStreaming()
+        return rig
+    }
+
+    private func end(_ child: FakeChildProcess, code: Int32, in rig: Rig) async {
+        child.exit(code: code)
+        await rig.controller.exitWatcherFinished(generation: 1)
+    }
+
+    @Test func aStreamThatDiesRightAfterAWakeStartsAgainOnce() async {
+        let first = FakeChildProcess()
+        let rig = await streaming(first)
+        await rig.controller.systemWillSleep()
+        rig.clock.advance(by: .seconds(3600))
+        await rig.controller.systemDidWake()
+        rig.clock.advance(by: .seconds(29))
+        await end(first, code: 1, in: rig)
+        #expect(rig.labels == Self.restart)
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .streaming))
+
+        rig.runner.clearLog()
+        rig.child.exit(code: 1)
+        await rig.controller.exitWatcherFinished(generation: 2)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(await rig.controller.snapshot.mode == .off)
+    }
+
+    @Test func anExitSeenBeforeTheWakeNoticeAlsoRestarts() async {
+        let first = FakeChildProcess()
+        let rig = await streaming(first)
+        await rig.controller.systemWillSleep()
+        await end(first, code: 1, in: rig)
+        #expect(rig.labels == Self.restart)
+    }
+
+    @Test(arguments: [(Int32(0), 5), (1, 31)])
+    func closingMoonlightByHandOrLongAfterTheWakeDoesNotRestart(code: Int32, seconds: Int) async {
+        let first = FakeChildProcess()
+        let rig = await streaming(first)
+        await rig.controller.systemWillSleep()
+        await rig.controller.systemDidWake()
+        rig.clock.advance(by: .seconds(seconds))
+        await end(first, code: code, in: rig)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(await rig.controller.snapshot.mode == .off)
+    }
+
+    @Test func aStreamStartedAfterTheSleepIsNotRestarted() async {
+        let first = FakeChildProcess()
+        var script = Script()
+        script.firstChild = first
+        let rig = makeRig(script)
+        await rig.controller.systemWillSleep()
+        await rig.controller.systemDidWake()
+        await rig.inStreaming()
+        await end(first, code: 1, in: rig)
+        #expect(rig.labels == ["host stream stop"])
+    }
+
+    @Test func choosingOffAfterTheWakeStaysOff() async {
+        let first = FakeChildProcess()
+        let rig = await streaming(first)
+        await rig.controller.systemWillSleep()
+        await rig.controller.systemDidWake()
+        #expect(await rig.controller.setMode(.off) == ModeSnapshot(mode: .off))
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(rig.runner.fake.spawns.count == 1)
+    }
+
+    @Test func theRestartWaitsForTheConnectionToBeRepaired() async {
+        let first = FakeChildProcess()
+        let entered = OneShot()
+        let repaired = OneShot()
+        let rig = await streaming(
+            first,
+            beforeStreamRestart: {
+                entered.fire()
+                await repaired.wait()
+            })
+        await rig.controller.systemWillSleep()
+        await rig.controller.systemDidWake()
+        first.exit(code: 1)
+        await entered.wait()
+        #expect(rig.labels.isEmpty)
+        // Nothing else can be chosen while the stream comes back.
+        #expect(await rig.controller.snapshot.mode == .transitioning)
+        repaired.fire()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == Self.restart)
+    }
+
+    @Test func aRestartThatFailsEndsOffWithTheReason() async {
+        let first = FakeChildProcess()
+        let rig = await streaming(first)
+        rig.runner.fake.clearRules()
+        rig.runner.fake.when(
+            { $0.arguments.contains("start") },
+            return: hostFailure(code: "service_failed", message: "no sunshine", command: "stream start"))
+        rig.runner.fake.when("diarchy-ssh", hostWords + ["stream", "stop"], return: hostOK(Fixtures.streamStop))
+        await rig.controller.systemWillSleep()
+        await rig.controller.systemDidWake()
+        await end(first, code: 1, in: rig)
+        #expect(
+            await rig.controller.snapshot
+                == ModeSnapshot(mode: .off, error: "A service failed on the host: no sunshine"))
+    }
+}
+
+// MARK: - New host addresses
+
+@Suite(.timeLimit(.minutes(1))) struct LanMouseRestartTests {
+    @Test func aRunningKVMRestartsLanMouseOnly() async {
+        let rig = makeRig()
+        await rig.inKVM()
+        #expect(await rig.controller.restartKVM() == ModeSnapshot(mode: .kvm))
+        #expect(rig.labels == ["diarchy-kvm off", "diarchy-kvm on", "diarchy-kvm status"])
+    }
+
+    @Test func nothingRunsWhenKVMIsNotOn() async {
+        let rig = makeRig()
+        _ = await rig.controller.restartKVM()
+        await rig.inStreaming()
+        _ = await rig.controller.restartKVM()
+        #expect(rig.labels.isEmpty)
+    }
+
+    @Test func aSwitchToKVMInFlightIsWaitedForThenRestarted() async {
+        let rig = makeRig()
+        let gate = rig.runner.gate("diarchy-kvm on")
+        async let switched = rig.controller.setMode(.kvm)
+        await gate.arrived.wait()
+        let (registrations, registered) = AsyncStream.makeStream(of: Void.self)
+        await rig.controller.observeIdleWaiters { registered.yield() }
+        async let restarted = rig.controller.restartKVM()
+        for await _ in registrations { break }
+        gate.released.fire()
+        _ = await (switched, restarted)
+        #expect(rig.labels.suffix(3) == ["diarchy-kvm off", "diarchy-kvm on", "diarchy-kvm status"])
+    }
+
+    @Test func aLanMouseThatDoesNotComeBackEndsOffWithTheReason() async {
+        let rig = makeRig()
+        await rig.inKVM()
+        rig.runner.fake.clearRules()
+        rig.runner.fake.when("diarchy-kvm", ["off"], return: ok("Diarchy KVM: disabled\n"))
+        rig.runner.fake.when("diarchy-kvm", ["on"], return: ok(stderr: "no lan mouse\n", exit: 1))
+        #expect(await rig.controller.restartKVM() == ModeSnapshot(mode: .off, error: "no lan mouse"))
     }
 }
 

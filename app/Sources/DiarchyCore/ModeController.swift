@@ -25,7 +25,8 @@ public struct ModeSnapshot: Equatable, Sendable {
 }
 
 /// The off / KVM / streaming state machine (spec §8.6 and §11). It runs the transitions as commands and owns the
-/// Moonlight child; it keeps no timers, and the only sleep is the injected TERM→KILL race.
+/// Moonlight child; it keeps no timers, and the only sleep is the injected TERM→KILL race. A stream that a sleep
+/// broke is started again once (`systemWillSleep`, `systemDidWake`).
 ///
 /// Transitions never overlap: while one runs the mode is `.transitioning` and `setMode`/`refresh` answer with the
 /// current snapshot without running anything. Every transition is a chain of steps that each must succeed; on failure
@@ -41,6 +42,7 @@ public actor ModeController {
     private let windowActivator: any StreamWindowActivating
     private let screen: @Sendable () async -> ScreenFacts?
     private let decodesAV1: Bool
+    private let beforeStreamRestart: @Sendable () async -> Void
 
     private var mode: Mode = .off
     private var error: String?
@@ -58,6 +60,10 @@ public actor ModeController {
     private var pendingStop = false
     /// Callers of `waitUntilIdle` suspended until the running transition ends.
     private var idleWaiters: [CheckedContinuation<ModeSnapshot, Never>] = []
+    /// The generation of the stream that ran when the Mac went to sleep, until it was restarted.
+    private var sleptGeneration: Int?
+    /// When the Mac woke after that sleep; `nil` while the wake has not been announced yet.
+    private var wokeAt: ContinuousClock.Instant?
 
     /// Limit for every local command (spec §11); ssh commands carry the agent client's own limit.
     private static let localTimeout: TimeInterval = 20
@@ -68,6 +74,8 @@ public actor ModeController {
         "Streaming is not installed on this Mac (use \"Install Streaming\" in Settings)."
     /// Time between SIGTERM and SIGKILL for the Moonlight child.
     private static let terminateGrace: Duration = .seconds(5)
+    /// A stream that dies this soon after a wake is taken to be broken by the sleep.
+    private static let wakeWindow: Duration = .seconds(30)
 
     public init(
         paths: Paths, runner: any CommandRunner, agent: HostAgentClient,
@@ -77,7 +85,8 @@ public actor ModeController {
         onChange: @escaping @Sendable (ModeSnapshot) -> Void = { _ in },
         windowActivator: any StreamWindowActivating = NoWindowActivation(),
         screen: @escaping @Sendable () async -> ScreenFacts? = { nil },
-        decodesAV1: Bool = false
+        decodesAV1: Bool = false,
+        beforeStreamRestart: @escaping @Sendable () async -> Void = {}
     ) {
         self.paths = paths
         self.runner = runner
@@ -89,6 +98,7 @@ public actor ModeController {
         self.windowActivator = windowActivator
         self.screen = screen
         self.decodesAV1 = decodesAV1
+        self.beforeStreamRestart = beforeStreamRestart
     }
 
     public var snapshot: ModeSnapshot { ModeSnapshot(mode: mode, error: error) }
@@ -197,14 +207,32 @@ public actor ModeController {
         return await startStreaming()
     }
 
-    /// `diarchy-host kvm start` → `diarchy-kvm on` → `diarchy-kvm status` (exit 0 only when enabled). Once the host
-    /// service is up, a failing step runs `diarchy-kvm off` as the rollback.
+    /// The host's addresses changed and Lan Mouse has a new configuration: a running KVM restarts to read it. Waits
+    /// for a transition that is running; does nothing when KVM is not on afterwards.
+    @discardableResult
+    public func restartKVM() async -> ModeSnapshot {
+        while mode == .transitioning { _ = await waitUntilIdle() }
+        guard mode == .kvm else { return snapshot }
+        begin()
+        if let failure = await runChecked("diarchy-kvm", ["off"]) {
+            return finish(Outcome(mode: .kvm, error: failure))
+        }
+        return finish(await turnKVMOn())
+    }
+
+    /// `diarchy-host kvm start`, then `turnKVMOn`.
     private func enableKVM() async -> Outcome {
         do throws(HostAgentError) {
             try await agent.kvmStart()
         } catch {
             return Outcome(mode: .off, error: error.userMessage)
         }
+        return await turnKVMOn()
+    }
+
+    /// `diarchy-kvm on` → `diarchy-kvm status` (exit 0 only when enabled); a failing step runs `diarchy-kvm off` as
+    /// the rollback.
+    private func turnKVMOn() async -> Outcome {
         var failure = await runChecked("diarchy-kvm", ["on"])
         if failure == nil { failure = await runChecked("diarchy-kvm", ["status"]) }
         guard let failure else { return Outcome(mode: .kvm) }
@@ -274,6 +302,31 @@ public actor ModeController {
         return Outcome(mode: .off, error: await streamStopFailure())
     }
 
+    // MARK: Sleep and wake
+
+    /// The Mac is about to sleep: a stream running now is one to bring back if the sleep breaks it.
+    public func systemWillSleep() {
+        sleptGeneration = child != nil ? generation : nil
+        wokeAt = nil
+    }
+
+    public func systemDidWake() { wokeAt = now() }
+
+    /// Whether the stream of session `ended` is one a sleep broke. Moonlight exiting with 0 means the user closed
+    /// it. An exit can be seen before the wake is announced.
+    private func brokeInSleep(_ ended: Int, exitCode: Int32) -> Bool {
+        guard exitCode != 0, sleptGeneration == ended else { return false }
+        return wokeAt.map { $0.duration(to: now()) <= Self.wakeWindow } ?? true
+    }
+
+    /// Starts the stream again once the connection is repaired. The mode is `.transitioning` meanwhile.
+    private func restartStreaming() async {
+        sleptGeneration = nil
+        begin()
+        await beforeStreamRestart()
+        finish(await startStreaming())
+    }
+
     /// Moonlight quit by itself: stop the host stream and go off. Ignored when the child was released meanwhile.
     /// A child that lived shorter than `quickExit` is reported: it most likely failed to start, and its output is lost.
     private func moonlightExited(
@@ -282,6 +335,7 @@ public actor ModeController {
         guard exited == generation, child != nil else { return }
         child = nil
         windowActivator.cancel()
+        if brokeInSleep(exited, exitCode: exitCode) { return await restartStreaming() }
         begin()
         var message = lifetime < Self.quickExit ? Self.quickExitMessage : nil
         if exitCode != 0 {
