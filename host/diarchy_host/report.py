@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from diarchy_host import platform, probe
-from diarchy_host.common import AgentError, agent_version, home, resolve_bin, run
+from diarchy_host.common import AgentError, agent_version, home, hyprctl, resolve_bin, run
 
 T = TypeVar("T")
 REDACTED = "[redacted]"
@@ -86,7 +86,7 @@ def _os() -> dict:
 
 def _hyprland_version() -> str | None:
     def read() -> str | None:
-        result = run([resolve_bin("HYPRCTL_BIN", "hyprctl"), "version", "-j"])
+        result = hyprctl("version", "-j")
         if result.returncode != 0:
             return None
         import json
@@ -136,18 +136,25 @@ def _capture(monitors: list[dict] | None) -> dict:
     }
 
 
-def _tool_version(binary: Path) -> str | None:
-    def read() -> str | None:
-        result = run([str(binary), "--version"])
-        return _version_in(result.stdout) if result.returncode == 0 else None
+def _sunshine_version() -> str | None:
+    """The version of the install folder: Sunshine itself is never executed. `~/.local/opt/sunshine` names the folder
+    in use; an install without that link is its newest version folder."""
+    opt = home() / ".local" / "opt"
 
-    return _guard(read)
+    def linked() -> str:
+        return os.path.basename(os.readlink(opt / "sunshine"))
+
+    def newest() -> str | None:
+        versions = [path.name for path in opt.glob("sunshine-[0-9]*") if path.is_dir()]
+        return max(versions, key=lambda name: [int(part) for part in re.findall(r"\d+", name)], default=None)
+
+    return _version_in(_guard(linked) or _guard(newest))
 
 
 def _sunshine() -> dict:
     binary = home() / ".local" / "bin" / "sunshine"
     installed = bool(_guard(lambda: probe._is_executable(binary), False))
-    return {"installed": installed, "version": _tool_version(binary) if installed else None}
+    return {"installed": installed, "version": _sunshine_version() if installed else None}
 
 
 def _lan_mouse() -> dict:

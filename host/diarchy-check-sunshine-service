@@ -12,13 +12,19 @@ fail() {
   exit 1
 }
 
+usage() {
+  printf 'usage: %s [--encoder|--capabilities]\n' "$0" >&2
+  exit 64
+}
+
 mode=output
 case "${1:-}" in
   "") ;;
   --encoder) mode=encoder ;;
-  *) printf 'usage: %s [--encoder]\n' "$0" >&2; exit 64 ;;
+  --capabilities) mode=capabilities ;;
+  *) usage ;;
 esac
-(( $# <= 1 )) || { printf 'usage: %s [--encoder]\n' "$0" >&2; exit 64; }
+(( $# <= 1 )) || usage
 
 if ! selected_output=$("$DISPLAY_BIN" status); then
   fail "No active Hyprland output is available for capture"
@@ -39,11 +45,11 @@ if ! sunshine_logs=$(
   fail "Sunshine's current invocation logs could not be read"
 fi
 
-if ! encoder=$(printf '%s\n' "$sunshine_logs" | "$LOG_CHECKER_BIN" "$selected_output"); then
+if ! capabilities=$(printf '%s\n' "$sunshine_logs" | "$LOG_CHECKER_BIN" "$selected_output"); then
   exit 1
 fi
-if [[ $mode == encoder ]]; then
-  printf '%s\n' "$encoder"
-else
-  printf '%s\n' "$selected_output"
-fi
+case $mode in
+  encoder) printf '%s\n' "${capabilities%% *}" ;;
+  capabilities) printf '%s\n' "$capabilities" ;;
+  *) printf '%s\n' "$selected_output" ;;
+esac

@@ -85,7 +85,9 @@ class ListMonitorsTests(unittest.TestCase):
 
     def fake(self, body: str) -> None:
         path = Path(self.temp.name) / "hyprctl"
-        path.write_text(f"#!{sys.executable}\nimport sys\n{body}\n")
+        session = json.dumps([{"instance": "sig", "wl_socket": "wayland-1", "pid": 7, "time": 1}])
+        path.write_text(f"#!{sys.executable}\nimport sys\n"
+                        f"if sys.argv[1:] == ['instances', '-j']:\n    print({session!r})\n    sys.exit(0)\n{body}\n")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         patcher = mock.patch.dict(os.environ, {"HYPRCTL_BIN": str(path)})
         patcher.start()
@@ -100,6 +102,13 @@ class ListMonitorsTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.fake(body)
                 self.assertIsNone(outputs.list_monitors())
+
+    def test_without_a_hyprland_session_is_none(self) -> None:
+        path = Path(self.temp.name) / "hyprctl"
+        path.write_text(f"#!{sys.executable}\nprint('[]')\n")
+        path.chmod(0o755)
+        with mock.patch.dict(os.environ, {"HYPRCTL_BIN": str(path)}):
+            self.assertIsNone(outputs.list_monitors())
 
     def test_missing_binary_is_none(self) -> None:
         with mock.patch.dict(os.environ, {"HYPRCTL_BIN": "/nonexistent/hyprctl"}):

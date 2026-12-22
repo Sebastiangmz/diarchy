@@ -2,10 +2,10 @@
 set -euo pipefail
 
 SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-VERSION=6.1.0
+VERSION=6.2.0
 DMG_NAME="Moonlight-${VERSION}.dmg"
 DMG_URL="https://github.com/moonlight-stream/moonlight-qt/releases/download/v${VERSION}/${DMG_NAME}"
-DMG_SHA256=d494740eead8ad4e620cdc8feedb56083bc29cabbbeef34cb82585fd87725fa2
+DMG_SHA256=43617e5210d53968fcfb4a46526d1625a9056c6fe97e731673c31193dae776fc
 MOONLIGHT_BUNDLE_ID=com.moonlight-stream.Moonlight
 APPLICATIONS_DIR=${APPLICATIONS_DIR:-"$HOME/Applications"}
 BIN_DIR=${BIN_DIR:-"$HOME/.local/bin"}
@@ -50,6 +50,7 @@ Command destinations:
   $BIN_DIR/diarchy-stream
   $BIN_DIR/diarchy-client-doctor
   $BIN_DIR/diarchy-config.sh
+  $BIN_DIR/diarchy-route.sh
   $BIN_DIR/diarchy-host-key
 EOF
   exit 0
@@ -117,6 +118,7 @@ install -m 0755 "$SOURCE_DIR/diarchy-stream" "$BIN_DIR/diarchy-stream"
 install -m 0755 "$SOURCE_DIR/diarchy-client-doctor" \
   "$BIN_DIR/diarchy-client-doctor"
 install -m 0755 "$SOURCE_DIR/diarchy-config.sh" "$BIN_DIR/diarchy-config.sh"
+install -m 0755 "$SOURCE_DIR/diarchy-route.sh" "$BIN_DIR/diarchy-route.sh"
 install -m 0755 "$SOURCE_DIR/diarchy-host-key" "$BIN_DIR/diarchy-host-key"
 printf '[ok] Installed Moonlight %s at %s\n' "$VERSION" "$MOONLIGHT_APP"
 printf '[info] Run %s to verify routes and signatures\n' \

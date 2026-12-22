@@ -21,9 +21,10 @@ class AgentError(Exception):
         self.message = message
 
 
-def run(argv: list[str], timeout: float = 20.0, input: str | None = None) -> subprocess.CompletedProcess[str]:
+def run(argv: list[str], timeout: float = 20.0, input: str | None = None,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input, check=False)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input, env=env, check=False)
     except subprocess.TimeoutExpired as error:
         raise AgentError("internal", f"{argv[0]} timed out after {timeout:g}s") from error
     except OSError as error:
@@ -34,30 +35,40 @@ def resolve_bin(env_var: str, default: str) -> str:
     return os.environ.get(env_var) or default
 
 
-def hyprland_session_present() -> bool:
-    """A live Hyprland user session: `hyprctl instances -j` lists an entry with a pid, an instance and a wl_socket.
+def _hyprland_instance() -> dict | None:
+    """The live Hyprland session of this user: the newest `hyprctl instances -j` entry with a pid, an instance and a
+    wl_socket, or `None`.
 
     The same selection rule as the Sunshine wrapper and `diarchy-display`. After an Omarchy logout only SDDM's
     greeter Hyprland is left, which belongs to another user and is invisible here.
     """
     try:
         result = run([resolve_bin("HYPRCTL_BIN", "hyprctl"), "instances", "-j"])
-    except AgentError:
-        return False
-    if result.returncode != 0:
-        return False
-    try:
-        instances = json.loads(result.stdout)
-    except ValueError:
-        return False
+        instances = json.loads(result.stdout) if result.returncode == 0 else None
+    except (AgentError, ValueError):
+        return None
     if not isinstance(instances, list):
-        return False
-    return any(
-        isinstance(entry, dict)
-        and isinstance(entry.get("pid"), int) and entry["pid"] > 0
-        and entry.get("instance") and entry.get("wl_socket")
-        for entry in instances
-    )
+        return None
+    live = [entry for entry in instances
+            if isinstance(entry, dict)
+            and isinstance(entry.get("pid"), int) and entry["pid"] > 0
+            and isinstance(entry.get("instance"), str) and entry["instance"]
+            and isinstance(entry.get("wl_socket"), str) and entry["wl_socket"]]
+    return max(live, key=lambda entry: entry.get("time") or 0, default=None)
+
+
+def hyprland_session_present() -> bool:
+    return _hyprland_instance() is not None
+
+
+def hyprctl(*args: str) -> subprocess.CompletedProcess[str]:
+    """`hyprctl ARGS` against the live session: the agent also runs over SSH, where the session is not in the
+    environment."""
+    instance = _hyprland_instance()
+    if instance is None:
+        raise AgentError("no_session", "no Hyprland session is running for this user")
+    env = os.environ | {"HYPRLAND_INSTANCE_SIGNATURE": instance["instance"], "WAYLAND_DISPLAY": instance["wl_socket"]}
+    return run([resolve_bin("HYPRCTL_BIN", "hyprctl"), *args], env=env)
 
 
 def require_hyprland_session() -> None:

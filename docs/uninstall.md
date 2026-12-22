@@ -127,7 +127,7 @@ The list is in `~/.config/lan-mouse/config.toml` on the host. Each entry is one 
 
 ```sh
 # Pinned upstream programs (use the version that you installed)
-rm -rf ~/.local/opt/sunshine-2026.516.143833 ~/.local/opt/lan-mouse-0.11.0
+rm -rf ~/.local/opt/sunshine ~/.local/opt/sunshine-2026.914.233613 ~/.local/opt/lan-mouse-0.11.0
 # Download caches
 rm -rf ~/.cache/diarchy ~/.cache/diarchy-kvm
 # Agent and payload copied by the app

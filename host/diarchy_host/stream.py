@@ -10,6 +10,8 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
+from fractions import Fraction
 from urllib.parse import urlsplit
 from pathlib import Path
 
@@ -18,6 +20,10 @@ from .common import AgentError
 
 PIN_RE = re.compile(r"[0-9]{4}")
 NAME_RE = re.compile(r"[A-Za-z0-9 ._-]{1,40}")
+MODE_RE = re.compile(r"([1-9][0-9]{2,3})x([1-9][0-9]{2,3})@([1-9][0-9]{1,2})")
+SCALES = ("1", "1.25", "1.5", "1.6", "2")
+DEFAULT_SIZE = (1920, 1080)  # the headless default of `diarchy-display`: what --scale applies to without --mode
+CODECS = ("h264", "hevc", "av1")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -179,39 +185,69 @@ def _stop_units(*units: str) -> None:
             raise AgentError("service_failed", f"{unit} is still active after stop")
 
 
-def _selected_output() -> str | None:
-    """The output the display service captures (`diarchy-display reconcile` prints it), or `None`."""
+def _display_output(action: str) -> str | None:
+    """The output `diarchy-display reconcile|status` names (its first line), or `None`."""
     display = common.resolve_bin("DIARCHY_DISPLAY_BIN", str(common.home() / ".local/bin/diarchy-display"))
     try:
-        result = common.run([display, "reconcile"])
+        result = common.run([display, action])
     except AgentError:
         return None
-    lines = result.stdout.split()
-    return lines[-1] if result.returncode == 0 and lines else None
+    lines = result.stdout.splitlines()
+    return lines[0].strip() or None if result.returncode == 0 and lines else None
 
 
-def _pin_capture_gpu() -> gpu.CaptureGpu | None:
-    """Sunshine reads its conf at start: encode on the GPU that renders the selected output (see `gpu`)."""
+def _pin_conf(output: str | None, audio: bool) -> tuple[gpu.CaptureGpu | None, bool]:
+    """Sunshine reads its conf at start: encode on the GPU that renders `output` (see `gpu`) and capture the host's
+    audio or not. Returns the GPU and whether the conf changed."""
     conf = common.home() / ".config/sunshine/sunshine.conf"
     sysfs = Path(os.environ.get("DIARCHY_SYSFS_ROOT") or "/sys")
-    found = gpu.resolve_capture_gpu(_selected_output(), sysfs)
+    found = gpu.resolve_capture_gpu(output, sysfs)
     try:
-        gpu.apply_to_conf(conf, found)
+        changed = gpu.apply_to_conf(conf, found, "enabled" if audio else "disabled")
     except OSError as error:
         raise AgentError("config_write_failed", f"cannot write {conf}: {error.strerror or error}") from error
-    return found
+    return found, changed
 
 
-USAGE = "usage: stream {start|configure} [--output auto|NAME] | stop | status | pair"
+USAGE = ("usage: stream {start|configure} [--output auto|virtual|NAME] [--mode WxH@R] [--scale 1|1.25|1.5|1.6|2]"
+         " [--audio on|off] | stop | status | pair")
 
 
-def _parse_output(args: list[str]) -> str:
-    """`[]` or `[--output VALUE]` after `start`/`configure`; the value is validated by `outputs.resolve_output`."""
-    if not args:
-        return "auto"
-    if len(args) == 2 and args[0] == "--output":
-        return args[1]
-    raise AgentError("usage", USAGE)
+@dataclass(frozen=True)
+class Options:
+    """What `start` and `configure` were asked for."""
+    output: str
+    mode: str | None
+    scale: str | None
+    audio: bool
+
+
+def _parse_options(args: list[str]) -> Options:
+    values: dict[str, str] = {}
+    for index in range(0, len(args), 2):
+        flag = args[index]
+        if flag not in ("--output", "--mode", "--scale", "--audio") or flag in values or index + 1 == len(args):
+            raise AgentError("usage", USAGE)
+        values[flag] = args[index + 1]
+    output = values.get("--output", "auto")
+    if output != "auto":
+        outputs.resolve_output(output, None)  # a bad name is a usage error
+    audio = values.get("--audio", "on")
+    if audio not in ("on", "off"):
+        raise AgentError("usage", "--audio is on or off")
+    mode, scale = values.get("--mode"), values.get("--scale")
+    width, height = DEFAULT_SIZE
+    if mode is not None:
+        match = MODE_RE.fullmatch(mode)
+        width, height, rate = (int(part) for part in match.groups()) if match else (0, 0, 0)
+        if not (640 <= width <= 7680 and 480 <= height <= 4320 and 24 <= rate <= 240):
+            raise AgentError("usage", "--mode is WxH@R: width 640-7680, height 480-4320, rate 24-240")
+    if scale is not None:
+        if scale not in SCALES:
+            raise AgentError("usage", f"--scale is one of {', '.join(SCALES)}")
+        if any((size / Fraction(scale)).denominator != 1 for size in (width, height)):
+            raise AgentError("usage", f"--scale {scale} does not divide {width}x{height} into whole pixels")
+    return Options(output, mode, scale, audio == "on")
 
 
 def _display_env_path() -> Path:
@@ -219,13 +255,15 @@ def _display_env_path() -> Path:
     return Path(override) if override else common.config_home() / "diarchy/display.env"
 
 
-def _save_physical_output(requested: str) -> bool:
-    """Validate `requested` and save it as it is (`auto` or a name) where every `diarchy-display` caller (the display
-    service, Sunshine's ExecStartPre, the installer) reads it. `auto` is resolved again on every pass.
-    Returns whether the saved value changed."""
-    value = requested if requested == "auto" else outputs.resolve_output(requested, None)  # a name is validated
+def _save_display(options: Options) -> bool:
+    """Save the requested display where every `diarchy-display` caller (the display service, Sunshine's ExecStartPre,
+    the installer) reads it. `auto` is resolved again on every pass. Returns whether the saved value changed."""
     path = _display_env_path()
-    text = f"PHYSICAL_OUTPUT={value}\n"
+    text = f"PHYSICAL_OUTPUT={options.output}\n"
+    if options.mode:
+        text += f"HEADLESS_MODE={options.mode}\n"
+    if options.scale:
+        text += f"HEADLESS_SCALE={options.scale}\n"
     try:
         previous = path.read_text(encoding="utf-8")
     except OSError:
@@ -240,37 +278,39 @@ def _save_physical_output(requested: str) -> bool:
     return True
 
 
-def _configure(requested: str) -> dict:
-    """The pin alone, without starting anything: the installer runs it so the encoder it validates is the one
-    `start` will use."""
-    _save_physical_output(requested)
-    found = _pin_capture_gpu()
+def _configure(options: Options) -> dict:
+    """The pin alone, without starting anything or touching the monitors: the installer runs it so the encoder it
+    validates is the one `start` will use."""
+    _save_display(options)
+    found, _ = _pin_conf(_display_output("status"), options.audio)
     return {"adapter_name": found.render_node if found else None, "encoder": found.encoder if found else None}
 
 
-def _start(requested: str) -> dict:
+def _start(options: Options) -> dict:
     sunshine = common.home() / ".local/bin/sunshine"
     if not sunshine.is_file() or not os.access(sunshine, os.X_OK):
         raise AgentError("not_installed", "Sunshine is not installed")
     host, port, timeout = _readiness_config()
     common.require_hyprland_session()
-    outputs.resolve_output(requested, None)  # a bad name is a usage error before any unit is touched
     kvm_was_running = common.unit_running(common.UNIT_KVM)
     if kvm_was_running:
         _stop_units(common.UNIT_KVM)
     try:
-        changed = _save_physical_output(requested)
-        _pin_capture_gpu()
-        if changed and common.unit_running(common.UNIT_STREAM_DISPLAY):  # `start` would not re-read the saved output
+        display_changed = _save_display(options)
+        output = _display_output("reconcile")
+        _, conf_changed = _pin_conf(output, options.audio)
+        # `start` would not make running units read the new display or conf.
+        if (display_changed or conf_changed) and common.unit_running(common.UNIT_STREAM_DISPLAY):
             _start_units("restart", common.UNIT_STREAM_DISPLAY, common.UNIT_STREAM_SUNSHINE)
         _start_units("start", common.UNIT_STREAM_DISPLAY, common.UNIT_STREAM_SUNSHINE)
         if not common.unit_active(common.UNIT_STREAM_DISPLAY) or not common.unit_active(common.UNIT_STREAM_SUNSHINE):
             raise AgentError("service_failed", "streaming service failed to start")
-    except AgentError:
+        _wait_listening(host, port, timeout)
+    except BaseException:  # also an interrupted start must not leave windows on the headless output
         _roll_back_start(kvm_was_running)
         raise
-    _wait_listening(host, port, timeout)
-    return {"service_active": True, "encoder": _encoder()}
+    encoder, codecs = _capabilities()
+    return {"service_active": True, "encoder": encoder, "codecs": codecs, "output": output}
 
 
 def _start_units(action: str, *units: str) -> None:
@@ -284,43 +324,59 @@ def _roll_back_start(kvm_was_running: bool) -> None:
     monitor, and start KVM again if it ran before. The original error stays the reported one."""
     for unit in (common.UNIT_STREAM_SUNSHINE, common.UNIT_STREAM_DISPLAY):
         common.systemctl_user("stop", unit)
-    try:
-        outputs.restore_display()
-    except AgentError:
-        pass
+    _try_restore_display()
     if kvm_was_running:
         common.systemctl_user("start", common.UNIT_KVM)
 
 
+def _try_restore_display() -> None:
+    """`restore_display` on a failure path: the original error stays the reported one."""
+    try:
+        outputs.restore_display()
+    except AgentError:
+        pass
+
+
 def _stop() -> dict:
-    _stop_units(common.UNIT_STREAM_SUNSHINE, common.UNIT_STREAM_DISPLAY)
+    try:
+        _stop_units(common.UNIT_STREAM_SUNSHINE, common.UNIT_STREAM_DISPLAY)
+    except AgentError:
+        _try_restore_display()
+        raise
     if common.hyprland_session_present():
         outputs.restore_display()
     return {"service_active": False, "encoder": None}
 
-def _encoder() -> str:
+def _capabilities() -> tuple[str, list[str]]:
+    """The hardware encoder and codecs in the log of Sunshine's current invocation."""
+    checker = common.resolve_bin("DIARCHY_SUNSHINE_CHECK_BIN",
+                                 str(common.home() / ".local/bin/diarchy-check-sunshine-service"))
     try:
-        result = common.run([common.resolve_bin("DIARCHY_SUNSHINE_CHECK_BIN", str(common.home() / ".local/bin/diarchy-check-sunshine-service")), "--encoder"])
+        result = common.run([checker, "--capabilities"])
     except AgentError:
-        return "unknown"
-    value = result.stdout.strip().lower()
-    return value if result.returncode == 0 and value in {"nvenc", "vaapi"} else "unknown"
+        return "unknown", []
+    words = result.stdout.split()
+    if result.returncode != 0 or not words or words[0] not in ("nvenc", "vaapi"):
+        return "unknown", []
+    return words[0], [codec for codec in words[1:] if codec in CODECS]
+
+
 def _status() -> dict:
     active = common.unit_active(common.UNIT_STREAM_DISPLAY) and common.unit_active(common.UNIT_STREAM_SUNSHINE)
-    return {"service_active": active, "encoder": _encoder() if active else None}
+    return {"service_active": active, "encoder": _capabilities()[0] if active else None}
 
 
 def handle(args: list[str]) -> dict:
     if not args:
         raise AgentError("usage", USAGE)
     if args[0] == "start":
-        return _start(_parse_output(args[1:]))
+        return _start(_parse_options(args[1:]))
     if args[0] == "stop" and len(args) == 1:
         return _stop()
     if args[0] == "status" and len(args) == 1:
         return _status()
     if args[0] == "configure":
-        return _configure(_parse_output(args[1:]))
+        return _configure(_parse_options(args[1:]))
     if args[0] == "pair":
         return pair(args)
     raise AgentError("usage", USAGE)

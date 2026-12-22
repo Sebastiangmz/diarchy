@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tests.test_diarchy_host_support import HOST, AgentCase
 
-VERSION = "2026.516.143833"
+VERSION = "2026.914.233613"
 LAUNCHER_MARKER = "# DIARCHY_LIBVA_PATH marks the launcher that Diarchy installed\n"
 
 FAKE_APPIMAGE = """#!/usr/bin/env bash
@@ -259,6 +259,49 @@ class LidTests(InstallerCase):
     def test_no_lid_warning_on_a_laptop_that_ignores_lid_close(self) -> None:  # B-20
         self.add_lid()
         self.assertNotIn("Lid close", self.ok_install(FAKE_LID_IGNORED="1").stderr)
+
+
+class UpgradeTests(InstallerCase):
+    def previous_install(self) -> Path:
+        """A host that runs an older Sunshine with a paired client and a Diarchy login."""
+        old = self.opt / "sunshine-2026.516.143833"
+        old.mkdir(parents=True)
+        (old / "AppRun").write_text("old")
+        (self.opt / "sunshine").symlink_to(old.name)
+        self.config.mkdir(parents=True)
+        (self.config / "sunshine_state.json").write_text('{"root": {"named_devices": ["mac"]}}')
+        (self.config / ".diarchy-ui").write_text("username=host\npassword=kept-password\n")
+        self.script("payload/host/sunshine", FAKE_LAUNCHER.replace(
+            "echo creds >>\"$FAKE_LOG\"\n    printf '{}' >\"$HOME/.config/sunshine/sunshine_state.json\"",
+            "echo \"creds $2 $3\" >>\"$FAKE_LOG\""))
+        return old
+
+    def test_upgrade_downloads_the_release_asset_and_switches_to_it(self) -> None:
+        old = self.previous_install()
+        self.ok_install()
+        download = next(call for call in self.calls() if call.startswith("curl "))
+        self.assertIn(f"/releases/download/v{VERSION}/Sunshine_{VERSION}_x86_64.AppImage", download)
+        self.assertEqual((self.opt / "sunshine").resolve(), (self.opt / f"sunshine-{VERSION}").resolve())
+        self.assertTrue((self.opt / "sunshine/AppRun").exists())
+        self.assertFalse(old.exists())
+
+    def test_upgrade_keeps_the_pairing_and_the_login(self) -> None:
+        self.previous_install()
+        self.ok_install()
+        self.assertEqual((self.config / "sunshine_state.json").read_text(), '{"root": {"named_devices": ["mac"]}}')
+        self.assertEqual((self.config / ".diarchy-ui").read_text(), "username=host\npassword=kept-password\n")
+        self.assertIn("creds host kept-password", self.calls())
+
+    def test_old_version_stays_when_the_new_one_does_not_validate(self) -> None:
+        old = self.previous_install()
+        self.assertEqual(self.install(FAKE_ENCODER_FAIL="1").returncode, 1)
+        self.assertTrue((old / "AppRun").exists())
+
+    def test_a_real_folder_in_place_of_the_version_link_is_not_replaced(self) -> None:
+        (self.opt / "sunshine").mkdir(parents=True)
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[fail] Refusing to replace unexpected path", result.stderr)
 
 
 class OldVersionPruneTests(InstallerCase):

@@ -54,7 +54,8 @@ case "$selected_output" in
   DIARCHY)
     require_regex '\[wayland\] Name: DIARCHY$' \
       "Sunshine did not enumerate the selected output: DIARCHY"
-    require_selection '\[wlgrab\] Selected monitor \[\] for streaming$' \
+    # The headless output has an empty description; a description that names it is the same monitor.
+    require_selection '\[wlgrab\] Selected monitor \[(([^]]*\()?DIARCHY\)?)?\] for streaming$' \
       "Sunshine did not select the headless monitor"
     ;;
   *)
@@ -77,6 +78,7 @@ encoder_family() {
 
 h264_family=$(encoder_family 'H\.264')
 hevc_family=$(encoder_family 'HEVC')
+av1_family=$(encoder_family 'AV1')
 [[ -n $h264_family ]] || fail "Sunshine did not report an H.264 encoder"
 case "$h264_family" in
   nvenc|vaapi) ;;
@@ -85,4 +87,7 @@ esac
 [[ -n $hevc_family ]] || fail "Sunshine did not report an HEVC encoder"
 [[ $hevc_family == "$h264_family" ]] ||
   fail "Sunshine selected different H.264 ($h264_family) and HEVC ($hevc_family) encoders"
-printf '%s\n' "$h264_family"
+# The encoder family, then the codecs it encodes: AV1 only when the same hardware encodes it.
+codecs="h264 hevc"
+[[ $av1_family != "$h264_family" ]] || codecs+=" av1"
+printf '%s %s\n' "$h264_family" "$codecs"
