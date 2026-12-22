@@ -249,7 +249,6 @@ class ConnectionTests(BridgeCase):
         argv = self.attempts()[0]
         for option in ("StrictHostKeyChecking=yes", "BatchMode=yes", "HostName=192.0.2.10", "User=labuser"):
             self.assertIn(option, argv)
-        # ssh keeps the first value it gets for an option.
         self.assertEqual(argv.split("ServerAliveInterval=")[1].split()[0], "5")
         self.assertEqual(argv.split("ServerAliveCountMax=")[1].split()[0], "3")
         self.assertTrue(argv.endswith("$HOME/.local/bin/diarchy-clipboard-remote --protocol 2"), argv)

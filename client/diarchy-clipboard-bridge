@@ -61,8 +61,8 @@ from typing import Callable
 LIMITS = {"text/plain": 1024 * 1024, "image/png": 20 * 1024 * 1024}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 REMOTE_COMMAND = "$HOME/.local/bin/diarchy-clipboard-remote --protocol 2"
-# A dead connection is noticed within 15 s. ssh keeps the first value of an option, so these go before the route's.
-SSH_OPTIONS = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10"]
+# Bounds a connection attempt. The route options notice a dead connection within 15 s.
+SSH_OPTIONS = ["-o", "ConnectTimeout=10"]
 # The exit status of a host without protocol 2: unknown flag (2), not executable (126), not installed (127).
 OUTDATED_EXITS = {2, 126, 127}
 ROUTE_SCRIPT = (

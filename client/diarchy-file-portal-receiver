@@ -20,8 +20,8 @@ MAX_ERROR_CHARS = 1_024
 # Largest item the Mac accepts from the host, and the free space kept after a pull.
 MAX_ITEM_BYTES = 2 * 1024**3
 FREE_SPACE_RESERVE_BYTES = 512 * 1024**2
-# A dead connection is noticed within 15 s. ssh keeps the first value of an option, so these go before the route's.
-SSH_OPTIONS = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10"]
+# Bounds a connection attempt. The route options notice a dead connection within 15 s.
+SSH_OPTIONS = ["-o", "ConnectTimeout=10"]
 _ACTIVE_GET_CHILD: subprocess.Popen[str] | None = None
 _ACTIVE_SSH_CHILD: subprocess.Popen[bytes] | None = None
 _ACTIVE_CHILD_LOCK = threading.RLock()

@@ -227,11 +227,6 @@ class FilePortalReceiverTests(unittest.TestCase):
             argv,
             [
                 "/usr/bin/ssh-test",
-                # ssh keeps the first value of an option: a dead connection is noticed within 15 s.
-                "-o",
-                "ServerAliveInterval=5",
-                "-o",
-                "ServerAliveCountMax=3",
                 "-o",
                 "ConnectTimeout=10",
                 "-o",
