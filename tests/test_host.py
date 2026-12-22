@@ -207,7 +207,7 @@ class HostPolicyTests(unittest.TestCase):
 
     def test_capture_log_checker_reads_a_real_2026_914_log(self) -> None:
         """A real start of the pinned Sunshine: `Failed to gain CAP_SYS_ADMIN` errors are normal."""
-        logs = (ROOT / "tests/fixtures/sunshine-2026.914-edp1-vaapi.log").read_text()
+        logs = (ROOT / "tests/fixtures/sunshine-2026.914-edp1-vaapi.txt").read_text()
         self.assertIn("Error: Failed to gain CAP_SYS_ADMIN", logs)
         result = self.run_capture_check("eDP-1", logs)
         self.assertEqual(result.returncode, 0, result.stderr)
