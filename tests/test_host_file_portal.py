@@ -9,6 +9,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -29,6 +30,48 @@ def receive(connection: socket.socket) -> dict:
     while len(body) < length:
         body.extend(connection.recv(length - len(body)))
     return json.loads(body)
+
+
+class RemoteTakeoverTests(unittest.TestCase):
+    """A Mac that reconnects must not be refused because the dead session still holds the socket."""
+
+    def setUp(self) -> None:
+        self.module = runpy.run_path(str(REMOTE))
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")  # a unix socket path is limited to about 100 bytes
+        self.addCleanup(temporary.cleanup)
+        self.socket_path = Path(temporary.name) / "portal.sock"
+
+    def serve(self) -> tuple[object, threading.Thread, list[dict]]:
+        remote = self.module["PortalRemote"](self.socket_path, self.socket_path.parent / "outbox")
+        emitted: list[dict] = []
+        remote.emit = emitted.append
+        thread = threading.Thread(target=remote.serve_socket, daemon=True)
+        previous = self.socket_path.stat().st_ino if self.socket_path.exists() else None
+        thread.start()
+        deadline = time.monotonic() + 10
+        while remote.server is None or not self.socket_path.exists() or self.socket_path.stat().st_ino == previous:
+            self.assertTrue(thread.is_alive(), "the receiver was refused")
+            self.assertLess(time.monotonic(), deadline, "the socket never appeared")
+            time.sleep(0.01)
+        self.addCleanup(self.stop, remote, thread)
+        return remote, thread, emitted
+
+    def stop(self, remote, thread: threading.Thread) -> None:
+        remote.stop_event.set()
+        thread.join(5)
+
+    def test_the_newest_session_takes_the_drops_and_keeps_its_socket(self) -> None:
+        source = self.socket_path.parent / "item.txt"
+        source.write_text("x")
+        old, old_thread, old_records = self.serve()
+        _, _, new_records = self.serve()
+        self.stop(old, old_thread)  # the dead session ends later
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(str(self.socket_path))
+            connection.sendall(encode({"type": "stage", "paths": [str(source)]}))
+            self.assertEqual(receive(connection)["type"], "queued")
+        self.assertEqual([record["name"] for record in new_records], ["item.txt"])
+        self.assertEqual(old_records, [])
 
 
 class HostFilePortalTests(unittest.TestCase):

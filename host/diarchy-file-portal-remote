@@ -353,6 +353,7 @@ class PortalRemote:
         self.output_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.server: socket.socket | None = None
+        self.socket_inode: int | None = None
         self.handler_lock = threading.Lock()
         self.handlers: set[threading.Thread] = set()
         self.handler_connections: set[socket.socket] = set()
@@ -458,23 +459,18 @@ class PortalRemote:
         self.join_handlers()
 
     def _prepare_socket(self) -> socket.socket:
+        """Listen for drops. A newer session takes the socket over: the Mac reconnected, and the old SSH session
+        can stay half-dead on the host for hours."""
         self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.socket_path.exists() or self.socket_path.is_symlink():
             existing = self.socket_path.lstat()
             if not stat.S_ISSOCK(existing.st_mode) or existing.st_uid != os.getuid():
                 raise RuntimeError(f"refusing unsafe existing socket: {self.socket_path}")
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                probe.connect(str(self.socket_path))
-            except ConnectionRefusedError:
-                self.socket_path.unlink()
-            else:
-                raise RuntimeError("another file portal receiver is active")
-            finally:
-                probe.close()
+            self.socket_path.unlink()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
+        self.socket_inode = self.socket_path.lstat().st_ino
         server.listen(4)
         server.settimeout(0.5)
         self.server = server
@@ -495,8 +491,11 @@ class PortalRemote:
                 self._start_handler(connection)
         finally:
             server.close()
-            if self.socket_path.exists() or self.socket_path.is_symlink():
-                self.socket_path.unlink()
+            try:
+                if self.socket_path.lstat().st_ino == self.socket_inode:
+                    self.socket_path.unlink()
+            except FileNotFoundError:
+                pass
 
     def handle_ack(self, record: dict[str, object]) -> None:
         request_id = record.get("id")
