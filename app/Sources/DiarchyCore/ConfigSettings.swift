@@ -1,6 +1,12 @@
 import Foundation
 
 extension DiarchyConfig {
+    /// Whether SSH reaches the host differently with `other`, so a connection that is already open is the wrong one.
+    public func connectionDiffers(from other: DiarchyConfig) -> Bool {
+        sshUser != other.sshUser || lanHost != other.lanHost || tailscaleHost != other.tailscaleHost
+            || sshPort != other.sshPort || sshIdentityFile != other.sshIdentityFile
+    }
+
     /// The configuration after the Settings window saved `draft`: the draft wins on every field the window edits
     /// (user, hosts, SSH port and identity, KVM side and the stream settings). `hostFingerprint` (written by
     /// pairing), `hostKeyAlias` (not editable) and `linkEnabled` (switched in the menu, so an open window holds an

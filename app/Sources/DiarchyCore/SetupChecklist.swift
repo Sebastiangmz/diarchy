@@ -164,17 +164,16 @@ public struct SetupChecklist: Sendable {
 
     // MARK: Steps
 
-    /// What `diarchy-kvm on` and the other Mac scripts need at runtime, not only what the Lan Mouse installer
-    /// copies: `diarchy-kvm` refuses to start without the clipboard bridge and the file portal pieces. Streaming-only
-    /// pieces (`diarchy-stream`, its doctor, Moonlight) are deliberately absent.
+    /// What KVM, the clipboard and files link and the app need at runtime, not only what the Lan Mouse installer
+    /// copies. Streaming-only pieces (`diarchy-stream`, its doctor, Moonlight) are deliberately absent.
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
-        "diarchy-clipboard-bridge", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
+        "diarchy-link", "diarchy-clipboard-bridge", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
     ]
     /// Sourced (never executed) by `diarchy-ssh` and `diarchy-kvm-configure`.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]
     private static let filePortalApp = "Diarchy File Portal.app"
-    /// `diarchy-kvm` checks `<app>/Contents/MacOS/diarchy-file-portal` is executable.
+    /// `diarchy-link` checks `<app>/Contents/MacOS/diarchy-file-portal` is executable.
     private static let filePortalExecutable = "Contents/MacOS/diarchy-file-portal"
 
     private func checkComponents() async -> ChecklistStep {

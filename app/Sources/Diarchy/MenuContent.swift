@@ -34,6 +34,10 @@ struct MenuContent: View {
 
             Divider()
 
+            LinkRow()
+
+            Divider()
+
             VStack(spacing: 2) {
                 MenuRow("Settings…", symbol: "gearshape") { openSettings(.settings) }
                 MenuRow("Diagnostics…", symbol: "stethoscope") { openSettings(.diagnostics) }

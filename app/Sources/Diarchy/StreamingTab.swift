@@ -5,11 +5,18 @@ import SwiftUI
 struct StreamingTab: View {
     @Environment(AppModel.self) private var model
 
-    /// Only this tab's own fields are checked (the FPS stepper and the toggle cannot be invalid), so a problem in
+    /// Only this tab's own fields are checked (the steppers, pickers and toggles cannot be invalid), so a problem in
     /// the Connection fields never blocks or shows up here. `Save` saves the whole shared draft, including unsaved
     /// Connection edits.
     private var resolutionIsValid: Bool {
-        model.draft.streamResolution.wholeMatch(of: /[0-9]{3,4}x[0-9]{3,4}/) != nil
+        model.draft.streamResolution.wholeMatch(of: /auto|[0-9]{3,4}x[0-9]{3,4}/) != nil
+    }
+
+    /// `auto` is one choice; any other value is typed. Choosing `Custom` starts from Full HD.
+    private var automaticResolution: Binding<Bool> {
+        Binding(
+            get: { model.draft.streamResolution == "auto" },
+            set: { automatic in model.draft.streamResolution = automatic ? "auto" : "1920x1080" })
     }
 
     private var working: Bool { model.isBusy || model.installRunning || model.pairingRunning }
@@ -18,20 +25,45 @@ struct StreamingTab: View {
         @Bindable var model = model
         Form {
             Section("Quality") {
-                TextField("Resolution", text: $model.draft.streamResolution, prompt: Text("1920x1080"))
-                    .autocorrectionDisabled()
+                Picker("Resolution", selection: automaticResolution) {
+                    Text("Automatic (this Mac)").tag(true)
+                    Text("Custom").tag(false)
+                }
+                if model.draft.streamResolution != "auto" {
+                    TextField("Size", text: $model.draft.streamResolution, prompt: Text("1920x1080"))
+                        .autocorrectionDisabled()
+                }
                 if !resolutionIsValid {
                     InlineMessage(.error, "The resolution must use the format WIDTHxHEIGHT, for example 1920x1080.")
                 }
                 Stepper(value: $model.draft.streamFPS, in: 30...240, step: 10) {
                     Text("FPS: \(model.draft.streamFPS)")
                 }
+                Picker("Video Codec", selection: $model.draft.streamCodec) {
+                    ForEach(StreamCodec.allCases, id: \.self) { codec in
+                        Text(Self.title(codec)).tag(codec)
+                    }
+                }
+                Toggle("Stream Audio", isOn: $model.draft.streamAudio)
                 Toggle("Show Performance Overlay", isOn: $model.draft.streamOverlay)
+            }
+            .disabled(!model.hasConfig)
+
+            Section {
+                Picker("Window", selection: $model.draft.streamDisplay) {
+                    ForEach(StreamDisplay.allCases, id: \.self) { display in
+                        Text(Self.title(display)).tag(display)
+                    }
+                }
                 Picker("Stream Output", selection: $model.draft.streamOutput) {
                     ForEach(outputChoices, id: \.value) { choice in
                         Text(choice.title).tag(choice.value)
                     }
                 }
+            } header: {
+                Text("Display")
+            } footer: {
+                Text("A virtual display is sized for this Mac. Changes apply to the next stream.")
             }
             .disabled(!model.hasConfig)
 
@@ -89,16 +121,37 @@ struct StreamingTab: View {
         }
     }
 
-    /// "Automatic" first, then the monitors the host reported. A saved value the host does not list (host offline,
-    /// monitor unplugged) stays selectable, so opening the tab never changes the setting.
+    /// The host's name for the virtual display's own output, which its report lists while it exists.
+    private static let virtualOutputName = "DIARCHY"
+
+    /// "Automatic" and "Virtual display" first, then the monitors the host reported. A saved value the host does not
+    /// list (host offline, monitor unplugged) stays selectable, so opening the tab never changes the setting.
     private var outputChoices: [(value: String, title: String)] {
-        var choices: [(value: String, title: String)] = [("auto", "Automatic")]
-        for name in model.streamMonitorNames where name != "auto" && !choices.contains(where: { $0.value == name }) {
+        var choices: [(value: String, title: String)] = [("auto", "Automatic"), ("virtual", "Virtual display")]
+        for name in model.streamMonitorNames
+        where name != Self.virtualOutputName && !choices.contains(where: { $0.value == name }) {
             choices.append((name, name))
         }
         let saved = model.draft.streamOutput
         if !choices.contains(where: { $0.value == saved }) { choices.append((saved, saved)) }
         return choices
+    }
+
+    private static func title(_ codec: StreamCodec) -> String {
+        switch codec {
+        case .auto: "Automatic"
+        case .h264: "H.264"
+        case .hevc: "HEVC"
+        case .av1: "AV1"
+        }
+    }
+
+    private static func title(_ display: StreamDisplay) -> String {
+        switch display {
+        case .fullscreen: "Fullscreen"
+        case .borderless: "Borderless"
+        case .windowed: "Windowed"
+        }
     }
 
     /// The host probe needs a configuration to reach the host; without one it would only fail.

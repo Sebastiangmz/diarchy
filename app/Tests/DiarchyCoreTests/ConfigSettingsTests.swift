@@ -79,6 +79,24 @@ private func draft() -> DiarchyConfig {
         #expect(merged.hostKeyAlias == "alias.example")
     }
 
+    @Test func onlyTheHostAndLoginFieldsChangeTheConnection() {
+        let base = onDisk()
+        var other = base
+        other.streamFPS = 30
+        other.kvmSide = .top
+        other.linkEnabled = true
+        #expect(!base.connectionDiffers(from: other))
+        let changes: [(inout DiarchyConfig) -> Void] = [
+            { $0.sshUser = "someone" }, { $0.lanHost = "192.0.2.88" }, { $0.tailscaleHost = "100.64.0.20" },
+            { $0.sshPort = 22 }, { $0.sshIdentityFile = "" },
+        ]
+        for change in changes {
+            var changed = base
+            change(&changed)
+            #expect(base.connectionDiffers(from: changed))
+        }
+    }
+
     // MARK: saveSettings
 
     @Test func savingKeepsTheFingerprintAndAliasOnDisk() throws {
