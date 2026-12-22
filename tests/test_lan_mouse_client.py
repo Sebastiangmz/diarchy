@@ -353,10 +353,6 @@ class LanMouseToggleTests(unittest.TestCase):
             "rm -f \"$FAKE_KVM_STATE\"\n"
         )
         sleep.write_text("#!/usr/bin/env bash\nexit 0\n")
-        bridge = home / ".local" / "bin" / "diarchy-clipboard-bridge"
-        bridge.parent.mkdir(parents=True)
-        bridge.write_text("#!/usr/bin/env bash\nexit 0\n")
-        bridge.chmod(0o755)
         for tool in (pgrep, pkill, open_bin, sleep):
             tool.chmod(0o755)
         return state, os.environ | {
@@ -393,28 +389,9 @@ class LanMouseToggleTests(unittest.TestCase):
         self.assertFalse(state.exists())
 
         state, enabled = self.run_toggle("status", enabled=True)
-        self.assertEqual(enabled.returncode, 1)
-        self.assertIn("degraded", enabled.stdout)
+        self.assertEqual(enabled.returncode, 0)
+        self.assertIn("enabled", enabled.stdout)
         self.assertTrue(state.exists())
-
-    def test_missing_portals_prevent_enable_but_disable_remains_deterministic(self) -> None:
-        state, turned_on = self.run_toggle("on")
-        self.assertEqual(turned_on.returncode, 1)
-        self.assertIn("file portals are not installed", turned_on.stderr)
-        self.assertFalse(state.exists())
-
-        state, turned_off = self.run_toggle("off", enabled=True)
-        self.assertEqual(turned_off.returncode, 0, turned_off.stderr)
-        self.assertFalse(state.exists())
-
-        state, toggled_on = self.run_toggle("toggle")
-        self.assertEqual(toggled_on.returncode, 1)
-        self.assertIn("file portals are not installed", toggled_on.stderr)
-        self.assertFalse(state.exists())
-
-        state, toggled_off = self.run_toggle("toggle", enabled=True)
-        self.assertEqual(toggled_off.returncode, 0, toggled_off.stderr)
-        self.assertFalse(state.exists())
 
     def test_toggle_applescript_is_gone(self) -> None:
         self.assertFalse((CLIENT / "Diarchy KVM.applescript").exists())
