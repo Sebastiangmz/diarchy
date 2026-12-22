@@ -13,7 +13,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
 /// The tone follows exactly the state the status line text reports, so the menu's icon never disagrees with it.
 @Suite struct StatusToneTests {
     @Test func anErrorIsAnErrorWhateverTheModeIs() {
-        let modes: [Mode] = [.off, .kvm(degraded: false), .kvm(degraded: true), .streaming, .transitioning]
+        let modes: [Mode] = [.off, .kvm, .streaming, .transitioning]
         for mode in modes {
             #expect(StatusLine.tone(config: config, checklist: checklist(), mode: mode, error: "boom") == .error)
         }
@@ -26,15 +26,9 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
                 == .attention)
     }
 
-    @Test func aDegradedKVMNeedsAttention() {
-        #expect(
-            StatusLine.tone(config: config, checklist: checklist(), mode: .kvm(degraded: true), error: nil)
-                == .attention)
-    }
-
     @Test func aRunningModeIsActive() {
         #expect(
-            StatusLine.tone(config: config, checklist: checklist(), mode: .kvm(degraded: false), error: nil)
+            StatusLine.tone(config: config, checklist: checklist(), mode: .kvm, error: nil)
                 == .active)
         #expect(StatusLine.tone(config: config, checklist: checklist(), mode: .streaming, error: nil) == .active)
     }

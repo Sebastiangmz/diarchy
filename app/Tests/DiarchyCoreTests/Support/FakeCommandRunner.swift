@@ -67,6 +67,9 @@ final class FakeCommandRunner: CommandRunner, @unchecked Sendable {  // every ac
             return: result)
     }
 
+    /// Drops every `run` rule, so a test can change what a later call answers.
+    func clearRules() { locked { rules = [] } }
+
     /// Appends a spawn rule that hands out `child`.
     func whenSpawn(_ matcher: @escaping SpawnMatcher, returns child: any ChildProcess) {
         locked { spawnRules.append(SpawnRule(matcher: matcher, result: .success(child))) }

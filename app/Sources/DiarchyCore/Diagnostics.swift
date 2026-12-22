@@ -1,7 +1,7 @@
 import Foundation
 
-/// The Diagnostics report (spec §8.3): the three Mac doctors followed by `diarchy-host probe`, as plain text. The text
-/// is redacted (`Redactor`) because users paste it into public issues.
+/// The Diagnostics report (spec §8.3): the three Mac doctors, `diarchy-link status` and `diarchy-host probe`, as
+/// plain text. The text is redacted (`Redactor`) because users paste it into public issues.
 public struct Diagnostics: Sendable {
     private let paths: Paths
     private let runner: any CommandRunner
@@ -35,28 +35,30 @@ public struct Diagnostics: Sendable {
     /// others and nothing throws.
     public func run() async -> String {
         var sections: [String] = []
-        for name in Self.doctors { sections.append(await doctorSection(name)) }
+        for name in Self.doctors { sections.append(await localSection(name)) }
+        sections.append(await localSection("diarchy-link", ["status"]))
         sections.append(await probeSection())
         return Redactor.redact(sections.joined(separator: "\n"))
     }
 
-    private func doctorSection(_ name: String) async -> String {
+    private func localSection(_ name: String, _ arguments: [String] = []) async -> String {
+        let heading = ([name] + arguments).joined(separator: " ")
         guard isExecutable(paths.localBin(name)) else {
             let body = name == Self.mirrorDoctor
                 ? "\(name): not installed (streaming is not installed)"
                 : "\(name): not installed on this Mac"
-            return Self.section(name, body)
+            return Self.section(heading, body)
         }
         let body: String
         do {
             let result = try await runner.run(
-                executable: paths.localBin(name), arguments: [], environment: nil, stdin: nil,
+                executable: paths.localBin(name), arguments: arguments, environment: nil, stdin: nil,
                 timeout: Self.localTimeout)
             body = Self.render(result)
         } catch {
             body = Self.render(error, command: name)
         }
-        return Self.section(name, body)
+        return Self.section(heading, body)
     }
 
     private func probeSection() async -> String {

@@ -258,9 +258,10 @@ public struct MoonlightPairing: Sendable {
 
     /// The whole lifecycle (spec §9.3): `stream start` (Sunshine is stopped outside Streaming mode) → the host
     /// `diarchy-stream --dry-run` chooses → `Moonlight list` (already paired: done) → spawn `Moonlight pair` →
-    /// `stream pair` → terminate Moonlight → `stream stop`. The stop is skipped when the stream was already running
-    /// (`hostStreamAlreadyRunning`, i.e. the mode was Streaming); on any failure the stream this call started is
-    /// still stopped, and the first error is the one reported. The caller makes sure KVM is off.
+    /// `stream pair` → terminate Moonlight → `stream stop`. Start and stop are both skipped when the stream is
+    /// already running (`hostStreamAlreadyRunning`, i.e. the mode was Streaming): a start with other settings would
+    /// restart it. On any failure the stream this call started is still stopped, and the first error is the one
+    /// reported. The caller makes sure KVM is off.
     @discardableResult
     public func pair(hostStreamAlreadyRunning: Bool = false) async throws(MoonlightPairingError)
         -> MoonlightPairingOutcome
@@ -268,7 +269,7 @@ public struct MoonlightPairing: Sendable {
         var failure: MoonlightPairingError?
         var outcome = MoonlightPairingOutcome.paired
         do throws(HostAgentError) {
-            try await agent.streamStart(output: "auto")
+            if !hostStreamAlreadyRunning { try await agent.streamStart(StreamStartOptions(output: "auto")) }
             do throws(MoonlightPairingError) {
                 outcome = try await pairWhileStreamRuns()
             } catch {

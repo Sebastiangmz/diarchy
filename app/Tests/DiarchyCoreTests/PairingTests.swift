@@ -541,10 +541,11 @@ private struct LoggedChild: ChildProcess {
         #expect(setup.runner.spawns.isEmpty)
     }
 
-    @Test func alreadyStreamingLeavesTheHostStreamRunning() async throws {
+    /// Starting again with other settings would restart the host's display under the running stream.
+    @Test func alreadyStreamingNeitherRestartsNorStopsTheHostStream() async throws {
         let setup = makeSetup(agent: ok(Fixtures.streamPair + "\n"))
         try await setup.pairing.pair(hostStreamAlreadyRunning: true)
-        #expect(setup.log.events == ["stream start", "route", "list", "spawn", "stream pair", "terminate"])
+        #expect(setup.log.events == ["route", "list", "spawn", "stream pair", "terminate"])
     }
 
     @Test func alreadyStreamingFailureAlsoLeavesTheHostStreamRunning() async throws {
@@ -627,7 +628,7 @@ private struct LoggedChild: ChildProcess {
         await #expect(throws: MoonlightPairingError.hostUnreachable) {
             try await setup.pairing.pair(hostStreamAlreadyRunning: true)
         }
-        #expect(setup.log.events == ["stream start", "route"])
+        #expect(setup.log.events == ["route"])
     }
 
     @Test func theDryRunDoesNotRunWhenTheHostStreamCannotStart() async throws {
@@ -656,7 +657,7 @@ private struct LoggedChild: ChildProcess {
         let setup = makeSetup(agent: ok(Fixtures.streamPair + "\n"), list: ok("Desktop\n"))
         let outcome = try await setup.pairing.pair(hostStreamAlreadyRunning: true)
         #expect(outcome == .alreadyPaired)
-        #expect(setup.log.events == ["stream start", "route", "list"])
+        #expect(setup.log.events == ["route", "list"])
     }
 
     @Test func logLinesAreIgnoredWhenDecidingIfMoonlightIsPaired() async throws {
