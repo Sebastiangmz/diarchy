@@ -7,14 +7,14 @@ import sys
 import traceback
 from typing import Callable
 
-from diarchy_host import kvm, probe, report
+from diarchy_host import kvm, metrics, probe, report
 from diarchy_host.common import AgentError, agent_version
 
 SCHEMA = 1
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 64
-USAGE = "usage: diarchy-host {version|probe|report|kvm|stream} ..."
+USAGE = "usage: diarchy-host {version|probe|report|kvm|stream|metrics} ..."
 # command -> its known sub-commands (None: any non-option token is reported, the module validates it)
 SUBCOMMANDED: dict[str, tuple[str, ...] | None] = {"kvm": kvm.SUBCOMMANDS, "stream": None}
 
@@ -40,6 +40,7 @@ DISPATCH: dict[str, Callable[[list[str]], dict]] = {
     "probe": probe.handle,
     "report": report.handle,
     "kvm": kvm.handle,
+    "metrics": metrics.handle,
 }
 
 
