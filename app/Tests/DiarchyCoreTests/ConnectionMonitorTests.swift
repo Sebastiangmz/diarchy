@@ -7,23 +7,27 @@ private func ok(_ stdout: String = "", stderr: String = "", exit: Int32 = 0) -> 
     .success(CommandResult(exitCode: exit, stdout: stdout, stderr: stderr))
 }
 
-/// Every debounce sleep parks until the test ends it, so no test waits on a clock.
-private final class ManualSleeper: Sendable {
-    let naps: AsyncStream<(Duration, OneShot)>
-    private let continuation: AsyncStream<(Duration, OneShot)>.Continuation
+/// Every recovery reported so far, in order.
+private final class Reported: @unchecked Sendable {  // `lock` guards `items`
+    private let lock = NSLock()
+    private var items: [ConnectionRecovery] = []
+    var all: [ConnectionRecovery] { lock.withLock { items } }
+    func append(_ recovery: ConnectionRecovery) { lock.withLock { items.append(recovery) } }
+}
 
-    init() { (naps, continuation) = AsyncStream.makeStream(of: (Duration, OneShot).self) }
-
-    func sleep(_ duration: Duration) async {
-        let wake = OneShot()
-        continuation.yield((duration, wake))
-        await wake.wait()
-    }
+/// A monotonic clock the test advances by hand.
+private final class ManualClock: @unchecked Sendable {  // `lock` guards `current`
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { current } }
+    func advance(by duration: Duration) { lock.withLock { current = current.advanced(by: duration) } }
 }
 
 private struct Rig {
     let runner = GatedRunner()
     let sleeper = ManualSleeper()
+    let clock = ManualClock()
+    let reported = Reported()
     let recoveries: AsyncStream<ConnectionRecovery>
     let monitor: ConnectionMonitor
 
@@ -39,20 +43,29 @@ private struct Rig {
         let (recoveries, continuation) = AsyncStream.makeStream(of: ConnectionRecovery.self)
         self.recoveries = recoveries
         let sleeper = sleeper
+        let clock = clock
+        let reported = reported
         monitor = ConnectionMonitor(
             paths: Paths(home: URL(fileURLWithPath: "/tmp/diarchy-home"), payload: nil), runner: runner,
-            isExecutable: installed, sleep: { await sleeper.sleep($0) },
-            onRecovery: { continuation.yield($0) })
+            isExecutable: installed, sleep: { await sleeper.sleep($0) }, now: { clock.now },
+            onRecovery: {
+                reported.append($0)
+                continuation.yield($0)
+            })
     }
 
     /// Ends the next debounce sleep and returns how long it was.
     @discardableResult
     func endNap() async -> Duration? {
-        for await (duration, wake) in sleeper.naps {
-            wake.fire()
-            return duration
-        }
-        return nil
+        guard let (duration, wake) = await sleeper.nextNap() else { return nil }
+        wake.fire()
+        return duration
+    }
+
+    /// One learning on its own, to its end.
+    func learn() async {
+        await monitor.refreshAddresses()
+        await monitor.settled()
     }
 
     func nextRecovery() async -> ConnectionRecovery? {
@@ -72,12 +85,12 @@ private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-
         #expect(rig.runner.labels == repair)
     }
 
-    @Test func newAddressesRenderTheLanMouseConfiguration() async {
+    @Test func newAddressesRenderTheLanMouseConfigurationAndMoveTheLinkToThem() async {
         let rig = Rig(learn: ok("changed=1\n"))
         await rig.monitor.didWake()
         await rig.endNap()
         #expect(await rig.nextRecovery() == ConnectionRecovery(addressesChanged: true))
-        #expect(rig.runner.labels == repair + ["diarchy-kvm-configure"])
+        #expect(rig.runner.labels == repair + ["diarchy-kvm-configure", "diarchy-link reconnect"])
     }
 
     @Test func aHostThatIsAwayIsNotAnError() async {
@@ -146,6 +159,75 @@ private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-
         await rig.endNap()
         _ = await rig.nextRecovery()
         #expect(rig.runner.labels == repair)
+    }
+
+    // MARK: Learning without an event on this Mac
+
+    @Test func learningOnItsOwnNeitherResetsNorReconnects() async {
+        let rig = Rig()
+        await rig.learn()
+        #expect(rig.runner.labels == ["diarchy-lan-learn"])
+        #expect(rig.reported.all.isEmpty)
+    }
+
+    @Test func addressesLearnedOnTheirOwnAreRenderedAndTheLinkMovesToThem() async {
+        let rig = Rig(learn: ok("changed=1\n"))
+        await rig.learn()
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-kvm-configure", "diarchy-link reconnect"])
+        #expect(rig.reported.all == [ConnectionRecovery(addressesChanged: true)])
+    }
+
+    @Test func addressesAreLearnedAgainOnceTheyAreMoreThanTenMinutesOld() async {
+        let rig = Rig()
+        await rig.learn()
+        rig.clock.advance(by: .seconds(600))
+        await rig.learn()
+        #expect(rig.runner.labels == ["diarchy-lan-learn"])
+        rig.clock.advance(by: .seconds(1))
+        await rig.learn()
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-lan-learn"])
+    }
+
+    @Test func aFailedLearningIsSilentAndTriedAgainNextTime() async {
+        let rig = Rig(learn: ok(stderr: "diarchy-lan-learn: could not ask the host\n", exit: 1))
+        await rig.learn()
+        await rig.learn()
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-lan-learn"])
+        #expect(rig.reported.all.isEmpty)
+    }
+
+    @Test func aRepairThatLearnedTheAddressesLeavesThemFresh() async {
+        let rig = Rig()
+        await rig.monitor.didWake()
+        await rig.endNap()
+        await rig.monitor.settled()
+        await rig.learn()
+        #expect(rig.runner.labels == repair)
+    }
+
+    @Test func aMenuOpenedDuringARepairLearnsNothingOfItsOwn() async {
+        let rig = Rig()
+        let gate = rig.runner.gate("diarchy-ssh --reset")
+        await rig.monitor.didWake()
+        await rig.endNap()
+        await gate.arrived.wait()
+        await rig.monitor.refreshAddresses()
+        gate.released.fire()
+        await rig.monitor.settled()
+        #expect(rig.runner.labels == repair)
+    }
+
+    @Test func aWakeDuringALearningRepairsAfterwards() async {
+        let rig = Rig()
+        let gate = rig.runner.gate("diarchy-lan-learn")
+        await rig.monitor.refreshAddresses()
+        await gate.arrived.wait()
+        await rig.monitor.didWake()
+        await rig.monitor.refreshAddresses()
+        gate.released.fire()
+        await rig.endNap()
+        await rig.monitor.settled()
+        #expect(rig.runner.labels == ["diarchy-lan-learn"] + repair)
     }
 
     @Test func settledReturnsOnlyWhenTheRepairFinished() async {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What one repair of the connection found.
+/// What one repair of the connection, or one learning of the host's addresses, found.
 public struct ConnectionRecovery: Equatable, Sendable {
     /// The host has new LAN addresses and the Lan Mouse configuration now holds them: a running KVM must restart.
     public var addressesChanged: Bool
@@ -13,35 +13,50 @@ public struct ConnectionRecovery: Equatable, Sendable {
     }
 }
 
-/// Repairs the connection after this Mac woke or changed networks: drops the shared SSH connection, reconnects the
-/// link and learns the host's addresses again. Events are collected until two quiet seconds pass, and only one
-/// repair runs at a time; events that arrive meanwhile run it once more.
+/// Keeps the connection to the host usable.
+///
+/// After this Mac woke or changed networks it repairs it: drops the shared SSH connection, reconnects the link and
+/// learns the host's addresses again. Events are collected until two quiet seconds pass.
+///
+/// The host can also get a new address with no event on this Mac, so `refreshAddresses` learns them on its own.
+///
+/// Only one repair or learning runs at a time; events that arrive meanwhile run the repair afterwards. New addresses
+/// are rendered into the Lan Mouse configuration and the link reconnects to them.
 public actor ConnectionMonitor {
     private let paths: Paths
     private let runner: any CommandRunner
     private let isExecutable: @Sendable (String) -> Bool
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let onRecovery: @Sendable (ConnectionRecovery) -> Void
 
     private var events = 0
+    /// The events the newest repair covers.
+    private var handled = 0
     private var work: Task<Void, Never>?
     private var networkPath: String?
+    /// When the addresses were last learned successfully.
+    private var learnedAt: ContinuousClock.Instant?
 
     private static let quiet: Duration = .seconds(2)
     private static let localTimeout: TimeInterval = 20
     /// `diarchy-lan-learn` asks the host over SSH.
     private static let learnTimeout: TimeInterval = 30
+    /// Older addresses than this are learned again by `refreshAddresses`.
+    private static let freshness: Duration = .seconds(600)
 
     public init(
         paths: Paths, runner: any CommandRunner,
         isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = systemSleep,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         onRecovery: @escaping @Sendable (ConnectionRecovery) -> Void = { _ in }
     ) {
         self.paths = paths
         self.runner = runner
         self.isExecutable = isExecutable
         self.sleep = sleep
+        self.now = now
         self.onRecovery = onRecovery
     }
 
@@ -56,7 +71,19 @@ public actor ConnectionMonitor {
         if !atLaunch { schedule() }
     }
 
-    /// Returns once no repair is pending or running.
+    /// Learns the host's addresses unless they are fresh or something is already running. A host that is away is not
+    /// reported, and the next call tries again.
+    public func refreshAddresses() {
+        if let learnedAt, learnedAt.duration(to: now()) <= Self.freshness { return }
+        guard work == nil else { return }
+        work = Task {
+            let recovery = await learn()
+            if recovery != ConnectionRecovery(addressesChanged: false) { onRecovery(recovery) }
+            await drain()
+        }
+    }
+
+    /// Returns once no repair or learning is pending or running.
     public func settled() async { await work?.value }
 
     private func schedule() {
@@ -65,7 +92,6 @@ public actor ConnectionMonitor {
     }
 
     private func drain() async {
-        var handled = 0
         while handled != events {
             repeat {
                 handled = events
@@ -79,16 +105,25 @@ public actor ConnectionMonitor {
     private func repair() async {
         _ = await run("diarchy-ssh", ["--reset"])
         _ = await run("diarchy-link", ["reconnect"])
+        onRecovery(await learn())
+    }
+
+    /// `diarchy-lan-learn`; when the addresses changed, renders the Lan Mouse configuration and moves the link to
+    /// them.
+    private func learn() async -> ConnectionRecovery {
         var recovery = ConnectionRecovery(addressesChanged: false)
-        if let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout), learned.succeeded,
-            learned.stdout.split(whereSeparator: \.isNewline).contains("changed=1")
-        {
-            if let rendered = await run("diarchy-kvm-configure") {
-                recovery.addressesChanged = rendered.succeeded
-                if !rendered.succeeded { recovery.error = rendered.firstErrorLine }
-            }
+        guard let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout), learned.succeeded else {
+            return recovery
         }
-        onRecovery(recovery)
+        learnedAt = now()
+        guard learned.stdout.split(whereSeparator: \.isNewline).contains("changed=1") else { return recovery }
+        if let rendered = await run("diarchy-kvm-configure") {
+            recovery.addressesChanged = rendered.succeeded
+            if !rendered.succeeded { recovery.error = rendered.firstErrorLine }
+        }
+        // The link may be connected over Tailscale; its new connection takes the LAN.
+        _ = await run("diarchy-link", ["reconnect"])
+        return recovery
     }
 
     /// `nil` when the script is not installed or could not run to its end.

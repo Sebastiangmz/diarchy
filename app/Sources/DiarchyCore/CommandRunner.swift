@@ -88,6 +88,11 @@ extension ChildProcess {
     try await Task.sleep(for: duration)
 }
 
+/// Like `systemSleep`, but the time the Mac itself is asleep does not count.
+@Sendable public func awakeSleep(_ duration: Duration) async throws {
+    try await Task.sleep(for: duration, clock: .suspending)
+}
+
 public protocol CommandRunner: Sendable {
     /// `environment == nil` inherits the process environment; otherwise it replaces it entirely.
     func run(

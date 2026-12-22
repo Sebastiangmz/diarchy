@@ -42,6 +42,7 @@ public actor ModeController {
     private let windowActivator: any StreamWindowActivating
     private let screen: @Sendable () async -> ScreenFacts?
     private let decodesAV1: Bool
+    private let sleepWhileAwake: @Sendable (Duration) async throws -> Void
     private let beforeStreamRestart: @Sendable () async -> Void
 
     private var mode: Mode = .off
@@ -64,6 +65,8 @@ public actor ModeController {
     private var sleptGeneration: Int?
     /// When the Mac woke after that sleep; `nil` while the wake has not been announced yet.
     private var wokeAt: ContinuousClock.Instant?
+    /// Fired when the wake is announced, or when the stream that waits for it is no longer wanted.
+    private var wakeNotice: OneShot?
 
     /// Limit for every local command (spec §11); ssh commands carry the agent client's own limit.
     private static let localTimeout: TimeInterval = 20
@@ -76,6 +79,8 @@ public actor ModeController {
     private static let terminateGrace: Duration = .seconds(5)
     /// A stream that dies this soon after a wake is taken to be broken by the sleep.
     private static let wakeWindow: Duration = .seconds(30)
+    /// How long a stream that exited during a sleep waits for the wake to be announced, in time the Mac is awake.
+    private static let wakeNoticeLimit: Duration = .seconds(10)
 
     public init(
         paths: Paths, runner: any CommandRunner, agent: HostAgentClient,
@@ -86,6 +91,7 @@ public actor ModeController {
         windowActivator: any StreamWindowActivating = NoWindowActivation(),
         screen: @escaping @Sendable () async -> ScreenFacts? = { nil },
         decodesAV1: Bool = false,
+        sleepWhileAwake: @escaping @Sendable (Duration) async throws -> Void = awakeSleep,
         beforeStreamRestart: @escaping @Sendable () async -> Void = {}
     ) {
         self.paths = paths
@@ -98,6 +104,7 @@ public actor ModeController {
         self.windowActivator = windowActivator
         self.screen = screen
         self.decodesAV1 = decodesAV1
+        self.sleepWhileAwake = sleepWhileAwake
         self.beforeStreamRestart = beforeStreamRestart
     }
 
@@ -120,11 +127,12 @@ public actor ModeController {
 
     // MARK: Refresh
 
-    /// Derives the mode: a live Moonlight child means streaming (no command runs); otherwise `diarchy-kvm status`
-    /// decides. Its error replaces whatever error the previous action left.
+    /// Derives the mode: a stream (running, or waiting to be brought back after a sleep) stays streaming and no
+    /// command runs; otherwise `diarchy-kvm status` decides. Its error replaces whatever error the previous action
+    /// left.
     public func refresh() async -> ModeSnapshot {
         guard mode != .transitioning else { return snapshot }
-        if child != nil { return finish(Outcome(mode: .streaming)) }
+        if mode == .streaming { return finish(Outcome(mode: .streaming)) }
 
         let startedAt = epoch
         let retriedStop = pendingStop ? await streamStopFailure() : nil
@@ -296,6 +304,8 @@ public actor ModeController {
     /// (TERM, the injected 5 s race, KILL) and stops the host stream.
     private func stopStreaming() async -> Outcome {
         windowActivator.cancel()
+        sleptGeneration = nil  // a restart that is waiting is no longer wanted
+        wakeNotice?.fire()
         let process = child
         child = nil
         await process?.terminateThenKill(after: Self.terminateGrace, sleep: sleep)
@@ -306,11 +316,14 @@ public actor ModeController {
 
     /// The Mac is about to sleep: a stream running now is one to bring back if the sleep breaks it.
     public func systemWillSleep() {
-        sleptGeneration = child != nil ? generation : nil
+        if child != nil { sleptGeneration = generation }
         wokeAt = nil
     }
 
-    public func systemDidWake() { wokeAt = now() }
+    public func systemDidWake() {
+        wokeAt = now()
+        wakeNotice?.fire()
+    }
 
     /// Whether the stream of session `ended` is one a sleep broke. Moonlight exiting with 0 means the user closed
     /// it. An exit can be seen before the wake is announced.
@@ -319,12 +332,31 @@ public actor ModeController {
         return wokeAt.map { $0.duration(to: now()) <= Self.wakeWindow } ?? true
     }
 
-    /// Starts the stream again once the connection is repaired. The mode is `.transitioning` meanwhile.
-    private func restartStreaming() async {
+    /// Brings back the stream of session `ended`: waits for the wake to be announced, then for the connection to be
+    /// repaired, and starts it. The mode stays `.streaming` while it waits, so Off can be chosen. `false` when no
+    /// wake was announced in time, so the exit is an ordinary one.
+    private func restartStreaming(_ ended: Int) async -> Bool {
+        if wokeAt == nil { await waitForWakeNotice() }
+        guard sleptGeneration == ended else { return true }  // something else was chosen meanwhile
+        guard wokeAt != nil else { return false }
+        await beforeStreamRestart()
+        guard sleptGeneration == ended else { return true }
         sleptGeneration = nil
         begin()
-        await beforeStreamRestart()
         finish(await startStreaming())
+        return true
+    }
+
+    private func waitForWakeNotice() async {
+        let notice = OneShot()
+        wakeNotice = notice
+        let sleep = sleepWhileAwake
+        let limit = Task {
+            try? await sleep(Self.wakeNoticeLimit)
+            notice.fire()
+        }
+        await notice.wait()
+        limit.cancel()
     }
 
     /// Moonlight quit by itself: stop the host stream and go off. Ignored when the child was released meanwhile.
@@ -335,7 +367,8 @@ public actor ModeController {
         guard exited == generation, child != nil else { return }
         child = nil
         windowActivator.cancel()
-        if brokeInSleep(exited, exitCode: exitCode) { return await restartStreaming() }
+        if brokeInSleep(exited, exitCode: exitCode), await restartStreaming(exited) { return }
+        sleptGeneration = nil
         begin()
         var message = lifetime < Self.quickExit ? Self.quickExitMessage : nil
         if exitCode != 0 {

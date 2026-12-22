@@ -108,19 +108,11 @@ final class AppModel {
             beforeStreamRestart: { await monitor.settled() })
         backend = Backend(
             paths: paths, store: ConfigStore(url: paths.configURL), runner: runner, controller: controller,
-            link: LinkController(paths: paths, runner: runner))
+            link: LinkController(paths: paths, runner: runner), monitor: monitor)
         let events = SystemEvents()
         systemEvents = events
         Task {
-            for await event in events.stream {
-                switch event {
-                case .willSleep: await controller.systemWillSleep()
-                case .didWake:
-                    await monitor.didWake()
-                    await controller.systemDidWake()
-                case .networkPath(let path): await monitor.networkPathChanged(path)
-                }
-            }
+            for await event in events.stream { await event.deliver(to: controller, monitor: monitor) }
         }
         Task { [weak self] in
             for await recovery in recoveries {
@@ -139,6 +131,8 @@ final class AppModel {
         Task { [weak self] in
             await controller.stopOrphanedStream()
             await self?.refresh()
+            // After the mode is known, so that new addresses can restart a KVM that is already on.
+            await self?.refreshAddresses()
         }
         Task { [weak self] in await self?.syncLink() }
     }
@@ -229,7 +223,8 @@ final class AppModel {
     /// The cheap refresh the menu runs when it opens: re-derives the mode (`diarchy-kvm status`) and reads the link
     /// (`diarchy-link status`), both local, so the menu is never held back by the checklist's network checks.
     /// Single-flight, and it takes no part in the action discipline, so it can neither block a mode change nor erase
-    /// an error (a derived error only ever sets `lastError`, see `note(controllerError:)`).
+    /// an error (a derived error only ever sets `lastError`, see `note(controllerError:)`). Old host addresses are
+    /// learned again in the background.
     func refreshMode() async {
         guard !modeRefreshing, loadedConfig != nil else { return }
         modeRefreshing = true
@@ -237,6 +232,12 @@ final class AppModel {
         async let linkRead: Void = refreshLink()
         await backend.refreshMode(configured: true)
         await linkRead
+        await refreshAddresses()
+    }
+
+    private func refreshAddresses() async {
+        guard loadedConfig != nil else { return }
+        await backend.monitor.refreshAddresses()
     }
 
     // MARK: Link
@@ -711,6 +712,7 @@ private struct Backend: Sendable {
     let runner: any CommandRunner
     let controller: ModeController
     let link: LinkController
+    let monitor: ConnectionMonitor
 
     private static let localTimeout: TimeInterval = 20
 

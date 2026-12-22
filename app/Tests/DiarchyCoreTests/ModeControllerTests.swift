@@ -232,6 +232,9 @@ private func makeRig(
     _ script: Script = Script(), instantSleep: Bool = false, clock: FakeClock = FakeClock(),
     isExecutable: @escaping @Sendable (String) -> Bool = { _ in true },
     windowActivator: any StreamWindowActivating = NoWindowActivation(),
+    sleepWhileAwake: @escaping @Sendable (Duration) async throws -> Void = { _ in
+        try await Task.sleep(for: .seconds(3600))
+    },
     beforeStreamRestart: @escaping @Sendable () async -> Void = {}
 ) -> Rig {
     let runner = ScriptedRunner()
@@ -270,6 +273,7 @@ private func makeRig(
         now: { clock.now },
         onChange: { changes.record($0) },
         windowActivator: windowActivator,
+        sleepWhileAwake: sleepWhileAwake,
         beforeStreamRestart: beforeStreamRestart)
     return Rig(runner: runner, child: child, controller: controller, changes: changes, log: log, clock: clock)
 }
@@ -1043,16 +1047,28 @@ extension Rig {
 @Suite(.timeLimit(.minutes(1))) struct StreamWakeRestartTests {
     private static let restart = ["host stream start", "spawn diarchy-stream"]
 
-    /// A stream whose first Moonlight is `first`; a restart gets the rig's `child`.
+    /// A stream whose first Moonlight is `first`; a restart gets the rig's `child`. The wait for a wake notice is
+    /// ended by the test through `wakeWait`.
     private func streaming(
-        _ first: FakeChildProcess, script: Script = Script(),
+        _ first: FakeChildProcess, wakeWait: ManualSleeper = ManualSleeper(),
         beforeStreamRestart: @escaping @Sendable () async -> Void = {}
     ) async -> Rig {
-        var script = script
+        var script = Script()
         script.firstChild = first
-        let rig = makeRig(script, beforeStreamRestart: beforeStreamRestart)
+        let rig = makeRig(
+            script, sleepWhileAwake: { await wakeWait.sleep($0) }, beforeStreamRestart: beforeStreamRestart)
         await rig.inStreaming()
         return rig
+    }
+
+    /// The stream breaks in a sleep and its exit is seen before the wake is announced. Returns once the controller
+    /// waits for the announcement.
+    private func exitBeforeTheWakeNotice(
+        _ first: FakeChildProcess, in rig: Rig, wakeWait: ManualSleeper
+    ) async -> (Duration, OneShot)? {
+        await rig.controller.systemWillSleep()
+        first.exit(code: 1)
+        return await wakeWait.nextNap()
     }
 
     private func end(_ child: FakeChildProcess, code: Int32, in rig: Rig) async {
@@ -1078,11 +1094,67 @@ extension Rig {
         #expect(await rig.controller.snapshot.mode == .off)
     }
 
-    @Test func anExitSeenBeforeTheWakeNoticeAlsoRestarts() async {
+    @Test func anExitSeenBeforeTheWakeNoticeWaitsForItThenRestarts() async {
         let first = FakeChildProcess()
-        let rig = await streaming(first)
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait)
+        let nap = await exitBeforeTheWakeNotice(first, in: rig, wakeWait: wakeWait)
+        #expect(nap?.0 == .seconds(10))
+        #expect(rig.labels.isEmpty)
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .streaming))
+        await rig.controller.systemDidWake()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == Self.restart)
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .streaming))
+    }
+
+    @Test func noWakeNoticeInTimeMakesItAnOrdinaryExit() async {
+        let first = FakeChildProcess()
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait)
+        rig.clock.advance(by: .seconds(60))
+        let nap = await exitBeforeTheWakeNotice(first, in: rig, wakeWait: wakeWait)
+        nap?.1.fire()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(
+            await rig.controller.snapshot
+                == ModeSnapshot(mode: .off, error: "diarchy-stream exited with code 1"))
+    }
+
+    @Test func offWhileWaitingForTheWakeNoticeStaysOff() async {
+        let first = FakeChildProcess()
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait)
+        _ = await exitBeforeTheWakeNotice(first, in: rig, wakeWait: wakeWait)
+        #expect(await rig.controller.setMode(.off) == ModeSnapshot(mode: .off))
+        await rig.controller.systemDidWake()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(rig.runner.fake.spawns.count == 1)
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .off))
+    }
+
+    @Test func openingTheMenuWhileWaitingKeepsTheStream() async {
+        let first = FakeChildProcess()
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait)
+        _ = await exitBeforeTheWakeNotice(first, in: rig, wakeWait: wakeWait)
+        #expect(await rig.controller.refresh() == ModeSnapshot(mode: .streaming))
+        #expect(rig.labels.isEmpty)
+        await rig.controller.systemDidWake()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == Self.restart)
+    }
+
+    @Test func anotherSleepWhileWaitingKeepsTheRestart() async {
+        let first = FakeChildProcess()
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait)
+        _ = await exitBeforeTheWakeNotice(first, in: rig, wakeWait: wakeWait)
         await rig.controller.systemWillSleep()
-        await end(first, code: 1, in: rig)
+        await rig.controller.systemDidWake()
+        await rig.controller.exitWatcherFinished(generation: 1)
         #expect(rig.labels == Self.restart)
     }
 
@@ -1121,10 +1193,9 @@ extension Rig {
         #expect(rig.runner.fake.spawns.count == 1)
     }
 
-    @Test func theRestartWaitsForTheConnectionToBeRepaired() async {
-        let first = FakeChildProcess()
+    /// A stream that broke after a wake, with the controller waiting inside the connection repair.
+    private func waitingForTheRepair(_ first: FakeChildProcess, repaired: OneShot) async -> Rig {
         let entered = OneShot()
-        let repaired = OneShot()
         let rig = await streaming(
             first,
             beforeStreamRestart: {
@@ -1135,11 +1206,49 @@ extension Rig {
         await rig.controller.systemDidWake()
         first.exit(code: 1)
         await entered.wait()
+        return rig
+    }
+
+    @Test func theRestartWaitsForTheConnectionToBeRepaired() async {
+        let repaired = OneShot()
+        let rig = await waitingForTheRepair(FakeChildProcess(), repaired: repaired)
         #expect(rig.labels.isEmpty)
-        // Nothing else can be chosen while the stream comes back.
-        #expect(await rig.controller.snapshot.mode == .transitioning)
+        #expect(await rig.controller.snapshot == ModeSnapshot(mode: .streaming))
         repaired.fire()
         await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == Self.restart)
+    }
+
+    @Test func offWhileWaitingForTheRepairStaysOff() async {
+        let repaired = OneShot()
+        let rig = await waitingForTheRepair(FakeChildProcess(), repaired: repaired)
+        #expect(await rig.controller.setMode(.off) == ModeSnapshot(mode: .off))
+        repaired.fire()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(rig.labels == ["host stream stop"])
+        #expect(rig.runner.fake.spawns.count == 1)
+    }
+
+    /// The order the app delivers events in: the repair is scheduled before the waiting restart may continue.
+    @Test func aDeliveredWakeRepairsTheConnectionBeforeTheStreamStartsAgain() async {
+        let repairs = GatedRunner()
+        repairs.fake.when({ _ in true }, return: ok("changed=0\n"))
+        let monitor = ConnectionMonitor(
+            paths: Paths(home: URL(fileURLWithPath: "/tmp/diarchy-home"), payload: nil), runner: repairs,
+            isExecutable: { _ in true }, sleep: { _ in })
+        let first = FakeChildProcess()
+        let wakeWait = ManualSleeper()
+        let rig = await streaming(first, wakeWait: wakeWait, beforeStreamRestart: { await monitor.settled() })
+        await SystemEvent.willSleep.deliver(to: rig.controller, monitor: monitor)
+        first.exit(code: 1)
+        _ = await wakeWait.nextNap()
+        let learning = repairs.gate("diarchy-lan-learn")
+        await SystemEvent.didWake.deliver(to: rig.controller, monitor: monitor)
+        await learning.arrived.wait()
+        #expect(rig.labels.isEmpty)
+        learning.released.fire()
+        await rig.controller.exitWatcherFinished(generation: 1)
+        #expect(repairs.labels == ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-lan-learn"])
         #expect(rig.labels == Self.restart)
     }
 

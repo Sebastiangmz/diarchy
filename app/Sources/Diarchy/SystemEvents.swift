@@ -1,13 +1,6 @@
 import AppKit
+import DiarchyCore
 import Network
-
-/// Sleep, wake and network changes of this Mac, in the order they happen.
-enum SystemEvent: Sendable {
-    case willSleep
-    case didWake
-    /// Describes the current network path; it is reported at launch and whenever the system sees it change.
-    case networkPath(String)
-}
 
 /// Keeps the observers alive for as long as the events are wanted.
 @MainActor
