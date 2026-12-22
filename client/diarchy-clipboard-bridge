@@ -3,22 +3,16 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: diarchy-clipboard-bridge [--route auto|lan|tailscale] [--poll-ms N]
+Usage: diarchy-clipboard-bridge [--route auto|lan|tailscale]
 EOF
 }
 
 route=auto
-poll_ms=200
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --route)
       [[ $# -ge 2 ]] || { usage >&2; exit 64; }
       route=$2
-      shift 2
-      ;;
-    --poll-ms)
-      [[ $# -ge 2 ]] || { usage >&2; exit 64; }
-      poll_ms=$2
       shift 2
       ;;
     --help|-h)
@@ -33,42 +27,56 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$route" in auto|lan|tailscale) ;; *) usage >&2; exit 64 ;; esac
-case "$poll_ms" in ''|*[!0-9]*) usage >&2; exit 64 ;; esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-route_sh=${DIARCHY_CLIPBOARD_ROUTE_SH:-"$script_dir/diarchy-route.sh"}
-# shellcheck source=/dev/null
-source "$route_sh"
-select_diarchy_route "$route"
-
 python_payload=$(awk 'found { print } /^# PYTHON_MODULE_START$/ { found = 1 }' "$0")
-ssh_bin=${SSH_BIN:-ssh}
-DIARCHY_BRIDGE_ROUTE_SH=$route_sh DIARCHY_BRIDGE_ROUTE_MODE=$route \
-  exec python3 -c "$python_payload" --diarchy-clipboard-bridge-runtime-v1 --routed "$poll_ms" "$ssh_bin" "${diarchy_ssh_options[@]}" "$DIARCHY_SSH_ALIAS" "\$HOME/.local/bin/diarchy-clipboard-remote --poll-ms $poll_ms"
+DIARCHY_BRIDGE_ROUTE_SH=${DIARCHY_CLIPBOARD_ROUTE_SH:-"$script_dir/diarchy-route.sh"} \
+  DIARCHY_BRIDGE_ROUTE_MODE=$route \
+  DIARCHY_BRIDGE_HELPER=${PASTEBOARD_BIN:-"$script_dir/diarchy-pasteboard"} \
+  exec python3 -c "$python_payload" --diarchy-clipboard-bridge-runtime-v1
 
 # PYTHON_MODULE_START
+"""The Mac end of the clipboard link. It relays CLIP2 frames between the pasteboard helper and an SSH session to
+`diarchy-clipboard-remote`, keeps both running, and writes the connection state (connecting, on, outdated, crashed).
+SIGUSR1 drops the SSH session and connects again at once.
+
+One thread and non-blocking pipes, so a large image in one direction never blocks the other one or a signal."""
+
 from __future__ import annotations
 
 import fcntl
 import hashlib
 import os
-import re
-import shutil
-import stat
+import selectors
 import signal
+import stat
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
-from typing import BinaryIO, Callable
+from typing import Callable
 
-MAX_BYTES = 102400
-HEADER = re.compile(rb"^CLIP ([0-9a-f]{64}) ([0-9]+)\n$")
+LIMITS = {"text/plain": 1024 * 1024, "image/png": 20 * 1024 * 1024}
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+REMOTE_COMMAND = "$HOME/.local/bin/diarchy-clipboard-remote --protocol 2"
+# A dead connection is noticed within 15 s. ssh keeps the first value of an option, so these go before the route's.
+SSH_OPTIONS = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10"]
+# The exit status of a host without protocol 2: unknown flag (2), not executable (126), not installed (127).
+OUTDATED_EXITS = {2, 126, 127}
+ROUTE_SCRIPT = (
+    'set -euo pipefail\nsource "$1"\nselect_diarchy_route "$2"\n'
+    "printf '%s\\0' \"$DIARCHY_SSH_ALIAS\" \"${diarchy_ssh_options[@]}\"\n"
+)
+ROUTE_TIMEOUT = 30.0
+REMOTE_PREFIX = b"diarchy-clipboard-remote: "
+CHUNK = 65536
 
-def validate_text_payload(payload: bytes) -> bool:
-    if len(payload) > MAX_BYTES:
+
+def valid_payload(mime: str, payload: bytes) -> bool:
+    if not 0 < len(payload) <= LIMITS[mime]:
         return False
+    if mime == "image/png":
+        return payload.startswith(PNG_SIGNATURE)
     try:
         payload.decode("utf-8", "strict")
     except UnicodeDecodeError:
@@ -76,289 +84,95 @@ def validate_text_payload(payload: bytes) -> bool:
     return True
 
 
-def encode_frame(payload: bytes) -> bytes:
-    if not validate_text_payload(payload):
-        raise ValueError("clipboard payload must be valid UTF-8 text within size limit")
-    digest = hashlib.sha256(payload).hexdigest().encode("ascii")
-    return b"CLIP " + digest + b" " + str(len(payload)).encode("ascii") + b"\n" + payload
+def encode_frame(mime: str, payload: bytes) -> bytes:
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"CLIP2 {mime} {digest} {len(payload)}\n".encode("ascii") + payload
 
 
-def _read_source_byte(stream: BinaryIO, pending: bytearray) -> bytes:
-    if pending:
-        value = bytes(pending[:1])
-        del pending[:1]
-        return value
-    return stream.read(1)
-
-
-def _read_source_line(stream: BinaryIO, pending: bytearray, limit: int) -> bytes:
-    line = bytearray()
-    while len(line) < limit:
-        value = _read_source_byte(stream, pending)
-        if not value:
-            break
-        line.extend(value)
-        if value == b"\n":
-            break
-    return bytes(line)
-
-
-def _read_source_exact(stream: BinaryIO, pending: bytearray, length: int) -> bytes:
-    payload = bytearray()
-    while len(payload) < length:
-        if pending:
-            take = min(length - len(payload), len(pending))
-            payload.extend(pending[:take])
-            del pending[:take]
-            continue
-        chunk = stream.read(length - len(payload))
-        if not chunk:
-            break
-        payload.extend(chunk)
-    return bytes(payload)
-
-
-def diagnostic_message(
-    decision: str,
-    direction: str,
-    payload: bytes | None = None,
-    *,
-    byte_length: int | None = None,
-) -> str:
-    if byte_length is None:
-        byte_length = len(payload) if payload is not None else 0
+def diagnostic_message(decision: str, direction: str, byte_length: int = 0) -> str:
+    """Metadata only: a digest prefix would let a log reader confirm a guess of a short clipboard secret."""
     return f"{decision} direction={direction} bytes={byte_length}"
 
 
-def decode_frame(
-    stream: BinaryIO,
-    diagnostic: Callable[[str], None] | None = None,
-    direction: str = "remote",
-) -> bytes | None:
-    pending = bytearray()
-    marker = b"CLIP "
-    discarded_bytes = 0
-    decode_reported = False
-    while True:
-        matched = 0
-        while matched < len(marker):
-            value = _read_source_byte(stream, pending)
-            if not value:
-                if (discarded_bytes or matched) and not decode_reported and diagnostic is not None:
-                    diagnostic(
-                        diagnostic_message(
-                            "dropped:decode",
-                            direction,
-                            byte_length=discarded_bytes + matched,
-                        )
-                    )
-                return None
-            if value == marker[matched : matched + 1]:
-                matched += 1
-            else:
-                discarded_bytes += matched + (0 if value == marker[:1] else 1)
-                matched = 1 if value == marker[:1] else 0
-
-        if discarded_bytes and not decode_reported and diagnostic is not None:
-            diagnostic(
-                diagnostic_message(
-                    "dropped:decode",
-                    direction,
-                    byte_length=discarded_bytes,
-                )
-            )
-        discarded_bytes = 0
-        decode_reported = False
-
-        suffix = _read_source_line(stream, pending, 96)
-        header = marker + suffix
-        match = HEADER.match(header)
-        if not match or int(match.group(2)) > MAX_BYTES:
-            if diagnostic is not None:
-                diagnostic(
-                    diagnostic_message(
-                        "dropped:decode",
-                        direction,
-                        byte_length=len(header),
-                    )
-                )
-            decode_reported = True
-            pending = bytearray(header[1:]) + pending
-            continue
-
-        expected = match.group(1).decode("ascii")
-        length = int(match.group(2))
-        payload = _read_source_exact(stream, pending, length)
-        digest = hashlib.sha256(payload).hexdigest()
-        if (
-            len(payload) != length
-            or digest != expected
-            or not validate_text_payload(payload)
-        ):
-            if diagnostic is not None:
-                diagnostic(
-                    diagnostic_message(
-                        "dropped:decode",
-                        direction,
-                        payload,
-                        byte_length=length,
-                    )
-                )
-            continue
-        return payload
-
-
-class ClipboardState:
+class FrameReader:
     def __init__(self) -> None:
-        self.last_out_hash: str | None = None
-        self.last_in_hash: str | None = None
+        self.buffer = bytearray()
+        self.header: tuple[str, str, int] | None = None
+
+    def feed(self, data: bytes) -> list[tuple[str, bytes]]:
+        """The frames completed by `data`. `ValueError` when the stream is not CLIP2."""
+        self.buffer += data
+        frames: list[tuple[str, bytes]] = []
+        while True:
+            if self.header is None:
+                end = self.buffer.find(b"\n")
+                if end < 0:
+                    if len(self.buffer) > 128:
+                        raise ValueError("broken clipboard stream")
+                    return frames
+                fields = self.buffer[:end].decode("ascii", "replace").split(" ")
+                if (
+                    len(fields) != 4
+                    or fields[0] != "CLIP2"
+                    or fields[1] not in LIMITS
+                    or not fields[3].isdigit()
+                    or not 0 < int(fields[3]) <= LIMITS[fields[1]]
+                ):
+                    raise ValueError("broken clipboard stream")
+                self.header = (fields[1], fields[2], int(fields[3]))
+                del self.buffer[: end + 1]
+            mime, digest, length = self.header
+            if len(self.buffer) < length:
+                return frames
+            payload = bytes(self.buffer[:length])
+            del self.buffer[:length]
+            self.header = None
+            if hashlib.sha256(payload).hexdigest() == digest and valid_payload(mime, payload):
+                frames.append((mime, payload))
+            else:
+                emit_diagnostic(diagnostic_message("dropped:decode", "frame", length))
 
 
-def _is_nonempty_text(payload: bytes | None) -> bool:
-    if not payload:
-        return False
-    try:
-        payload.decode("utf-8", "strict")
-    except UnicodeDecodeError:
-        return False
-    return True
+class Outbox:
+    """The frame being written and the newest one waiting. A newer frame replaces the one that waits."""
+
+    def __init__(self) -> None:
+        self.current = memoryview(b"")
+        self.waiting: bytes | None = None
+
+    def put(self, data: bytes) -> None:
+        if self.current:
+            self.waiting = data
+        else:
+            self.current = memoryview(data)
+
+    def flush(self, descriptor: int) -> None:
+        """Write what the pipe takes now."""
+        try:
+            written = os.write(descriptor, self.current[:CHUNK])
+        except BlockingIOError:
+            return
+        self.current = self.current[written:]
+        if not self.current and self.waiting is not None:
+            self.current, self.waiting = memoryview(self.waiting), None
 
 
-def apply_incoming_payload(
-    payload: bytes,
-    state: ClipboardState,
-    read_current: Callable[[], bytes | None],
-    apply_payload: Callable[[bytes], bool],
-    diagnostic: Callable[[str], None],
-    direction: str,
-) -> bool:
-    digest = hashlib.sha256(payload).hexdigest()
-    if digest == state.last_out_hash:
-        diagnostic(diagnostic_message("dropped:echo", direction, payload))
-        return False
-    if not payload and not _is_nonempty_text(read_current()):
-        diagnostic(diagnostic_message("empty-no-change", direction, payload))
-        return False
-    previous = state.last_in_hash
-    state.last_in_hash = digest
-    if not apply_payload(payload):
-        state.last_in_hash = previous
-        return False
-    diagnostic(diagnostic_message("applied", direction, payload))
-    return True
+class Backoff:
+    """The pause before the next start: doubling, capped, and back to the first after a long healthy run."""
 
+    def __init__(self, base: float = 1.0, cap: float = 30.0, healthy: float = 60.0) -> None:
+        self.base, self.cap, self.healthy = base, cap, healthy
+        self.delay = base
 
-def should_emit(local_digest: str, last_incoming_digest: str | None) -> bool:
-    return bool(local_digest) and local_digest != last_incoming_digest
+    def next(self, lifetime: float) -> float:
+        if lifetime >= self.healthy:
+            self.reset()
+        delay = self.delay
+        self.delay = min(delay * 2, self.cap)
+        return delay
 
-
-def frame_for_local_change(payload: bytes, last_incoming_digest: str | None) -> bytes | None:
-    if not payload or not validate_text_payload(payload):
-        return None
-    digest = hashlib.sha256(payload).hexdigest()
-    if not should_emit(digest, last_incoming_digest):
-        return None
-    return encode_frame(payload)
-
-
-def local_change_frame_and_digest(payload: bytes, last_incoming_digest: str | None) -> tuple[bytes | None, str | None]:
-    if not payload or not validate_text_payload(payload):
-        return None, last_incoming_digest
-    digest = hashlib.sha256(payload).hexdigest()
-    if not should_emit(digest, last_incoming_digest):
-        return None, last_incoming_digest
-    return encode_frame(payload), digest
-
-
-def _which(name: str, env: dict[str, str] | None = None) -> str:
-    path = shutil.which(name, path=(env or os.environ).get("PATH"))
-    return path or name
-
-
-# Pasteboard types that password managers and system tools use to mark an item
-# as secret, short-lived or machine-made. The bridge never sends these items.
-SENSITIVE_PASTEBOARD_TYPES = frozenset(
-    {
-        "org.nspasteboard.ConcealedType",
-        "org.nspasteboard.TransientType",
-        "org.nspasteboard.AutoGeneratedType",
-    }
-)
-PASTEBOARD_TYPES_SCRIPT = (
-    "ObjC.import('AppKit');"
-    "var types = $.NSPasteboard.generalPasteboard.types;"
-    "var names = [];"
-    "for (var i = 0; i < types.count; i++) { names.push(ObjC.unwrap(types.objectAtIndex(i))); }"
-    "names.join('\\n')"
-)
-
-
-def local_clipboard_command(env: dict[str, str] | None = None) -> list[str]:
-    return [_which("pbpaste", env), "-Prefer", "txt"]
-
-
-def pasteboard_types_command(env: dict[str, str] | None = None) -> list[str]:
-    return [_which("osascript", env), "-l", "JavaScript", "-e", PASTEBOARD_TYPES_SCRIPT]
-
-
-def local_clipboard_is_sensitive(env: dict[str, str] | None = None, timeout: float = 2.0) -> bool:
-    """Return True when the pasteboard item is marked secret or when the types cannot be read."""
-    try:
-        output = subprocess.check_output(
-            pasteboard_types_command(env), env=env, timeout=timeout, stderr=subprocess.DEVNULL
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        return True
-    names = {line.strip() for line in output.decode("utf-8", "replace").splitlines()}
-    return bool(names & SENSITIVE_PASTEBOARD_TYPES)
-
-
-def read_local_clipboard_raw(env: dict[str, str] | None = None, timeout: float = 2.0) -> bytes | None:
-    """Read at most MAX_BYTES+1 bytes so an oversized clipboard cannot fill memory."""
-    limit = MAX_BYTES + 1
-    try:
-        child = subprocess.Popen(
-            local_clipboard_command(env), env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        )
-    except OSError:
-        return None
-    timed_out = threading.Event()
-
-    def expire() -> None:
-        timed_out.set()
-        child.kill()
-
-    timer = threading.Timer(timeout, expire)
-    timer.start()
-    try:
-        assert child.stdout is not None
-        data = child.stdout.read(limit)
-    finally:
-        timer.cancel()
-        child.kill()
-        child.wait()
-        if child.stdout is not None:
-            child.stdout.close()
-    if timed_out.is_set():
-        return None
-    if len(data) >= limit:
-        return data
-    return data if child.returncode == 0 else None
-
-
-def read_local_clipboard(env: dict[str, str] | None = None, timeout: float = 2.0) -> bytes | None:
-    payload = read_local_clipboard_raw(env=env, timeout=timeout)
-    return payload if payload is not None and validate_text_payload(payload) else None
-
-
-def write_local_clipboard(payload: bytes, env: dict[str, str] | None = None, timeout: float = 2.0) -> bool:
-    if not validate_text_payload(payload):
-        return False
-    try:
-        result = subprocess.run([_which("pbcopy", env)], input=payload, env=env, timeout=timeout, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-    return result.returncode == 0
+    def reset(self) -> None:
+        self.delay = self.base
 
 
 def _current_uid() -> int:
@@ -412,16 +226,6 @@ def _command_identity(pid: int) -> str:
     return BRIDGE_COMMAND_IDENTITY if f" --{BRIDGE_COMMAND_IDENTITY} " in f" {command} " else command
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _read_owner_file(pid_file: Path) -> tuple[int, str] | None:
     try:
         lines = pid_file.read_text().splitlines()
@@ -466,7 +270,7 @@ def acquire_runtime(
             )
             if exact_live_owner:
                 raise RuntimeError("clipboard bridge is already running")
-        for stale_name in ("pid", "status"):
+        for stale_name in ("pid", "state", "stop-failed"):
             try:
                 (directory / stale_name).unlink()
             except FileNotFoundError:
@@ -481,34 +285,25 @@ def acquire_runtime(
         raise
 
 
-def release_runtime(runtime: RuntimeLock | Path) -> None:
-    if isinstance(runtime, RuntimeLock):
-        directory = runtime.directory
-        lock_fd: int | None = runtime.lock_fd
-        runtime.lock_fd = -1
-    else:
-        directory = runtime
-        lock_fd = None
+def release_runtime(runtime: RuntimeLock) -> None:
+    directory, lock_fd = runtime.directory, runtime.lock_fd
+    runtime.lock_fd = -1
     pid_file = directory / "pid"
     try:
         try:
             owner = _read_owner_file(pid_file)
             if owner is not None and owner[0] == os.getpid() and owner[1] == BRIDGE_COMMAND_IDENTITY:
                 pid_file.unlink()
+                (directory / "state").unlink(missing_ok=True)
             directory.rmdir()
         except (FileNotFoundError, OSError):
             pass
     finally:
-        if lock_fd is not None and lock_fd >= 0:
+        if lock_fd >= 0:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
 
 
-
-
-
-
-_DIAGNOSTIC_FILE_LOCK = threading.Lock()
 _DEBUG_LOG_MAX_BYTES = 65536
 
 
@@ -520,256 +315,349 @@ def emit_diagnostic(message: str) -> None:
     encoded = (message + "\n").encode("utf-8", "replace")
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
-        with _DIAGNOSTIC_FILE_LOCK:
-            descriptor = os.open(debug_log, flags, 0o600)
-            with os.fdopen(descriptor, "r+b") as log:
-                log.seek(0, os.SEEK_END)
-                log.write(encoded)
-                size = log.tell()
-                if size > _DEBUG_LOG_MAX_BYTES:
-                    log.seek(size - _DEBUG_LOG_MAX_BYTES)
-                    retained = log.read()
-                    log.seek(0)
-                    log.write(retained)
-                    log.truncate()
+        descriptor = os.open(debug_log, flags, 0o600)
+        with os.fdopen(descriptor, "r+b") as log:
+            log.seek(0, os.SEEK_END)
+            log.write(encoded)
+            size = log.tell()
+            if size > _DEBUG_LOG_MAX_BYTES:
+                log.seek(size - _DEBUG_LOG_MAX_BYTES)
+                retained = log.read()
+                log.seek(0)
+                log.write(retained)
+                log.truncate()
     except OSError:
         pass
 
 
-def _copy_remote_to_local(
-    remote: subprocess.Popen[bytes],
-    stop: threading.Event,
-    state: ClipboardState,
-    diagnostic: Callable[[str], None] = emit_diagnostic,
-    state_lock: threading.Lock | None = None,
-) -> None:
-    lock = state_lock or threading.Lock()
-    while not stop.is_set():
-        payload = (
-            decode_frame(remote.stdout, diagnostic, "remote")
-            if remote.stdout
-            else None
-        )
-        if payload is None:
+def _kill(process: subprocess.Popen[bytes], group: bool = False) -> int:
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL) if group else process.kill()
+        except (ProcessLookupError, PermissionError):
+            pass
+    return process.wait()
+
+
+class Bridge:
+    def __init__(self, directory: Path, helper: str, ssh_bin: str, route_script: str, route_mode: str) -> None:
+        self.directory = directory
+        self.helper_command = helper
+        self.ssh_bin = ssh_bin
+        self.route_script = route_script
+        self.route_mode = route_mode
+        self.selector = selectors.SelectSelector()
+        self.stopping = False
+        self.reconnecting = False
+        self.state = "connecting"
+        self.published = ""
+
+        self.helper: subprocess.Popen[bytes] | None = None
+        self.helper_frames = FrameReader()
+        self.helper_out = Outbox()
+        self.helper_backoff = Backoff()
+        self.helper_started = 0.0
+        self.helper_retry_at = 0.0
+
+        self.route: subprocess.Popen[bytes] | None = None
+        self.route_output = bytearray()
+        self.ssh: subprocess.Popen[bytes] | None = None
+        self.ssh_frames = FrameReader()
+        self.ssh_out = Outbox()
+        self.greeted = False
+        self.greeting = bytearray()
+        self.remote_log = bytearray()
+        self.link_backoff = Backoff()
+        self.attempt_started = 0.0
+        self.retry_at = 0.0
+        # The content that last crossed, per direction, to drop its echo.
+        self.last_sent: str | None = None
+        self.last_received: str | None = None
+
+    # --- main loop
+
+    def run(self) -> None:
+        wake_read, wake_write = os.pipe()
+        os.set_blocking(wake_read, False)
+        os.set_blocking(wake_write, False)
+        signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+
+        def request_stop(_signum: int, _frame: object) -> None:
+            self.stopping = True
+
+        def request_reconnect(_signum: int, _frame: object) -> None:
+            self.reconnecting = True
+
+        signal.signal(signal.SIGTERM, request_stop)
+        signal.signal(signal.SIGINT, request_stop)
+        signal.signal(signal.SIGUSR1, request_reconnect)
+        self.selector.register(wake_read, selectors.EVENT_READ, lambda: os.read(wake_read, 512))
+        try:
+            while not self.stopping:
+                self.step()
+        finally:
+            self.drop_session()
+            self.stop_helper()
+
+    def step(self) -> None:
+        now = time.monotonic()
+        if self.reconnecting:
+            self.reconnecting = False
+            self.drop_session()
+            self.state = "connecting"
+            self.link_backoff.reset()
+            self.retry_at = now
+        if self.helper is None and now >= self.helper_retry_at:
+            self.start_helper()
+        if self.route is None and self.ssh is None and now >= self.retry_at:
+            self.select_route()
+        if self.route is not None and now - self.attempt_started > ROUTE_TIMEOUT:
+            self.session_ended(None)
+        self.publish()
+        self.watch_writer("helper-in", self.helper, self.helper_out, self.write_helper)
+        self.watch_writer("ssh-in", self.ssh if self.greeted else None, self.ssh_out, self.write_ssh)
+        deadlines = []
+        if self.helper is None:
+            deadlines.append(self.helper_retry_at)
+        if self.route is None and self.ssh is None:
+            deadlines.append(self.retry_at)
+        if self.route is not None:
+            deadlines.append(self.attempt_started + ROUTE_TIMEOUT)
+        timeout = max(min(deadlines) - time.monotonic(), 0) if deadlines else None
+        for key, _ in self.selector.select(timeout):
+            # An earlier callback of this round can have closed this pipe.
+            if self.selector.get_map().get(key.fd) is key and not self.stopping and not self.reconnecting:
+                key.data()
+
+    def watch_writer(self, name: str, process: subprocess.Popen[bytes] | None, outbox: Outbox, write: Callable[[], None]) -> None:
+        if process is None or process.stdin.closed:
             return
-        with lock:
-            apply_incoming_payload(
-                payload,
-                state,
-                read_local_clipboard_raw,
-                write_local_clipboard,
-                diagnostic,
-                "remote",
-            )
+        watched = process.stdin.fileno() in self.selector.get_map()
+        if outbox.current and not watched:
+            self.selector.register(process.stdin, selectors.EVENT_WRITE, write)
+        elif watched and not outbox.current:
+            self.selector.unregister(process.stdin)
 
+    def publish(self) -> None:
+        state = "crashed" if self.helper is None else self.state
+        if state == self.published:
+            return
+        temporary = self.directory / ".state"
+        temporary.write_text(state + "\n")
+        os.replace(temporary, self.directory / "state")
+        self.published = state
 
-
-
-def _copy_local_to_remote(
-    remote: subprocess.Popen[bytes],
-    stop: threading.Event,
-    poll_ms: int,
-    state: ClipboardState,
-    diagnostic: Callable[[str], None] = emit_diagnostic,
-    state_lock: threading.Lock | None = None,
-) -> None:
-    lock = state_lock or threading.Lock()
-    previous_observed_digest: str | None = None
-    while not stop.is_set() and remote.poll() is None:
-        payload = read_local_clipboard_raw()
-        if payload is None:
-            time.sleep(poll_ms / 1000)
-            continue
-        digest = hashlib.sha256(payload).hexdigest()
-        if digest == previous_observed_digest:
-            time.sleep(poll_ms / 1000)
-            continue
-        previous_observed_digest = digest
-        if len(payload) > MAX_BYTES:
-            diagnostic(diagnostic_message("dropped:cap", "local", payload))
-            time.sleep(poll_ms / 1000)
-            continue
-        if not validate_text_payload(payload):
-            diagnostic(diagnostic_message("dropped:decode", "local", payload))
-            time.sleep(poll_ms / 1000)
-            continue
-        if not payload:
-            diagnostic(diagnostic_message("empty-no-change", "local", payload))
-            time.sleep(poll_ms / 1000)
-            continue
-        if local_clipboard_is_sensitive():
-            diagnostic(diagnostic_message("dropped:sensitive", "local", payload))
-            time.sleep(poll_ms / 1000)
-            continue
-        with lock:
-            if digest == state.last_in_hash:
-                diagnostic(diagnostic_message("dropped:echo", "local", payload))
-                time.sleep(poll_ms / 1000)
+    def close_pipes(self, process: subprocess.Popen[bytes]) -> None:
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is None or pipe.closed:
                 continue
-        if remote.stdin is not None:
+            if pipe.fileno() in self.selector.get_map():
+                self.selector.unregister(pipe)
             try:
-                remote.stdin.write(encode_frame(payload))
-                remote.stdin.flush()
-            except BrokenPipeError:
-                return
-            with lock:
-                state.last_out_hash = digest
-            diagnostic(diagnostic_message("sent", "local", payload))
-        time.sleep(poll_ms / 1000)
+                pipe.close()
+            except OSError:
+                pass
 
+    # --- pasteboard helper
 
-def _drain_child_stderr(stream: BinaryIO | None) -> None:
-    if stream is None:
-        return
-    while stream.read(8192):
-        pass
+    def start_helper(self) -> None:
+        self.helper_started = time.monotonic()
+        try:
+            self.helper = subprocess.Popen([self.helper_command], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except OSError:
+            self.helper_retry_at = self.helper_started + self.helper_backoff.next(0)
+            return
+        os.set_blocking(self.helper.stdin.fileno(), False)
+        self.helper_frames = FrameReader()
+        self.helper_out = Outbox()
+        self.selector.register(self.helper.stdout, selectors.EVENT_READ, self.read_helper)
 
+    def stop_helper(self) -> None:
+        helper, self.helper = self.helper, None
+        if helper is not None:
+            self.close_pipes(helper)
+            _kill(helper)
 
-def supervise(
-    run_once: Callable[[], int],
-    stop: threading.Event,
-    sleep: Callable[[float], object] | None = None,
-    now: Callable[[], float] = time.monotonic,
-    base: float = 1.0,
-    cap: float = 30.0,
-    healthy: float = 60.0,
-) -> int:
-    """Run `run_once` again after every exit, with a doubling pause (capped); a session that lived at least
-    `healthy` seconds resets the pause. Returns the last exit code once `stop` is set."""
-    wait = sleep if sleep is not None else stop.wait
-    delay = base
-    while True:
-        started = now()
-        code = run_once()
-        if stop.is_set():
-            return code
-        if now() - started >= healthy:
-            delay = base
-        wait(delay)
-        if stop.is_set():
-            return code
-        delay = min(delay * 2, cap)
+    def helper_ended(self) -> None:
+        emit_diagnostic(diagnostic_message("helper-exited", "local"))
+        self.stop_helper()
+        now = time.monotonic()
+        self.helper_retry_at = now + self.helper_backoff.next(now - self.helper_started)
 
+    def read_helper(self) -> None:
+        data = os.read(self.helper.stdout.fileno(), CHUNK)
+        try:
+            frames = self.helper_frames.feed(data) if data else None
+        except ValueError:
+            frames = None
+        if frames is None:
+            self.helper_ended()
+            return
+        for mime, payload in frames:
+            self.from_mac(mime, payload)
 
-def reselect_ssh_argv(previous: list[str]) -> list[str] | None:
-    """The ssh command line for a fresh route choice, or `previous` when the wrapper gave no route script.
-    `None` when no route is reachable."""
-    route_sh = os.environ.get("DIARCHY_BRIDGE_ROUTE_SH")
-    if not route_sh:
-        return previous
-    script = (
-        'set -euo pipefail\nsource "$1"\nselect_diarchy_route "$2"\n'
-        "printf '%s\\0' \"$DIARCHY_SSH_ALIAS\" \"${diarchy_ssh_options[@]}\"\n"
-    )
-    try:
-        raw = subprocess.run(
-            ["/bin/bash", "-c", script, "diarchy-clipboard-bridge", route_sh,
-             os.environ.get("DIARCHY_BRIDGE_ROUTE_MODE", "auto")],
+    def write_helper(self) -> None:
+        try:
+            self.helper_out.flush(self.helper.stdin.fileno())
+        except OSError:
+            self.helper_ended()
+
+    def from_mac(self, mime: str, payload: bytes) -> None:
+        # What is copied while there is no connection is not sent later: it could replace something newer.
+        if not self.greeted:
+            emit_diagnostic(diagnostic_message("dropped:offline", "local", len(payload)))
+            return
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest == self.last_received:
+            emit_diagnostic(diagnostic_message("dropped:echo", "local", len(payload)))
+            return
+        self.last_sent, self.last_received = digest, None
+        self.ssh_out.put(encode_frame(mime, payload))
+        emit_diagnostic(diagnostic_message("sent", "local", len(payload)))
+
+    # --- ssh session
+
+    def select_route(self) -> None:
+        self.attempt_started = time.monotonic()
+        self.route_output.clear()
+        self.route = subprocess.Popen(
+            ["/bin/bash", "-c", ROUTE_SCRIPT, "diarchy-clipboard-bridge", self.route_script, self.route_mode],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            check=True,
-            timeout=30,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    parts = [os.fsdecode(part) for part in raw.split(b"\0") if part]
-    if not parts:
-        return None
-    alias, *options = parts
-    return [previous[0], *options, alias, previous[-1]]
+            start_new_session=True,
+        )
+        self.selector.register(self.route.stdout, selectors.EVENT_READ, self.read_route)
 
+    def read_route(self) -> None:
+        data = os.read(self.route.stdout.fileno(), CHUNK)
+        if data:
+            self.route_output += data
+            return
+        route = self.route
+        self.close_pipes(route)
+        status = route.wait()
+        parts = [os.fsdecode(part) for part in bytes(self.route_output).split(b"\0") if part]
+        if status != 0 or not parts:
+            self.session_ended(None)
+            return
+        self.route = None
+        self.start_ssh(parts[0], parts[1:])
 
-def run_bridge(poll_ms: int, ssh_argv: list[str]) -> int:
-    directory = acquire_runtime()
-    stop = threading.Event()
-    remote: subprocess.Popen[bytes] | None = None
-
-    def shutdown(signum: int | None = None, frame: object | None = None) -> None:
-        stop.set()
-        if remote is not None and remote.poll() is None:
-            if remote.stdin is not None and not remote.stdin.closed:
-                remote.stdin.close()
-            try:
-                remote.wait(timeout=0.25)
-            except subprocess.TimeoutExpired:
-                remote.terminate()
-                try:
-                    remote.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    remote.kill()
-                    remote.wait(timeout=2)
-        release_runtime(directory)
-        if signum is not None:
-            raise SystemExit(0)
-
-    signal.signal(signal.SIGTERM, shutdown)
-    signal.signal(signal.SIGINT, shutdown)
-    def run_session(argv: list[str]) -> int:
-        nonlocal remote
-        remote = subprocess.Popen(
-            argv,
+    def start_ssh(self, alias: str, options: list[str]) -> None:
+        self.ssh = subprocess.Popen(
+            [self.ssh_bin, *SSH_OPTIONS, *options, alias, REMOTE_COMMAND],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        stderr_thread = threading.Thread(
-            target=_drain_child_stderr,
-            args=(remote.stderr,),
-            daemon=True,
-        )
-        stderr_thread.start()
-        once = os.environ.get("DIARCHY_CLIPBOARD_RUNTIME_ONCE") == "1"
-        if not once:
-            state = ClipboardState()
-            state_lock = threading.Lock()
-            for target, args in (
-                (_copy_remote_to_local, (remote, stop, state, emit_diagnostic, state_lock)),
-                (_copy_local_to_remote, (remote, stop, poll_ms, state, emit_diagnostic, state_lock)),
-            ):
-                threading.Thread(target=target, args=args, daemon=True).start()
-        while remote.poll() is None and not stop.is_set():
-            time.sleep(0.02 if once else 0.1)
-        returncode = remote.returncode or 0
-        stderr_thread.join(timeout=1)
-        if returncode != 0 and not stop.is_set():
-            emit_diagnostic(
-                diagnostic_message(
-                    "dropped:ssh-refused",
-                    "remote",
-                    byte_length=0,
-                )
-            )
-        return returncode
+        os.set_blocking(self.ssh.stdin.fileno(), False)
+        self.ssh_frames = FrameReader()
+        self.ssh_out = Outbox()
+        self.greeted = False
+        self.greeting.clear()
+        self.remote_log.clear()
+        self.last_sent = self.last_received = None
+        self.selector.register(self.ssh.stdout, selectors.EVENT_READ, self.read_ssh)
+        self.selector.register(self.ssh.stderr, selectors.EVENT_READ, self.read_ssh_errors)
 
-    try:
-        if os.environ.get("DIARCHY_CLIPBOARD_RUNTIME_ONCE") == "1":
-            return run_session(ssh_argv)
-        first = True
+    def drop_session(self) -> None:
+        route, self.route = self.route, None
+        if route is not None:
+            self.close_pipes(route)
+            _kill(route, group=True)
+        ssh, self.ssh = self.ssh, None
+        self.greeted = False
+        if ssh is not None:
+            self.close_pipes(ssh)
+            _kill(ssh)
 
-        def run_once() -> int:
-            nonlocal first
-            argv = ssh_argv
-            if not first:
-                # The route is chosen again on every restart: after sleep or a network change it can differ.
-                argv = reselect_ssh_argv(ssh_argv)
-                if argv is None:
-                    return 255
-            first = False
-            return run_session(argv)
+    def session_ended(self, status: int | None) -> None:
+        """A connection attempt or session is over. `status` is the ssh exit status; `None` when ssh did not run."""
+        outdated = not self.greeted and status in OUTDATED_EXITS
+        if status:
+            emit_diagnostic(diagnostic_message("dropped:ssh-refused", "remote"))
+        self.drop_session()
+        self.state = "outdated" if outdated else "connecting"
+        now = time.monotonic()
+        self.retry_at = now + self.link_backoff.next(now - self.attempt_started)
 
-        return supervise(run_once, stop)
-    finally:
-        shutdown()
+    def read_ssh(self) -> None:
+        data = os.read(self.ssh.stdout.fileno(), CHUNK)
+        if not data:
+            try:
+                status = self.ssh.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                status = _kill(self.ssh)
+            self.session_ended(status)
+            return
+        if not self.greeted:
+            # A shell start file on the host can print before the greeting.
+            self.greeting += data
+            start = 0 if self.greeting.startswith(b"HELLO 2\n") else self.greeting.find(b"\nHELLO 2\n") + 1
+            if not self.greeting.startswith(b"HELLO 2\n", start):
+                if len(self.greeting) > CHUNK:
+                    self.session_ended(None)
+                return
+            data = bytes(self.greeting[start + len(b"HELLO 2\n") :])
+            self.greeted = True
+            self.state = "on"
+        try:
+            frames = self.ssh_frames.feed(data)
+        except ValueError:
+            emit_diagnostic(diagnostic_message("dropped:decode", "remote", len(data)))
+            self.session_ended(None)
+            return
+        for mime, payload in frames:
+            self.from_host(mime, payload)
+
+    def read_ssh_errors(self) -> None:
+        data = os.read(self.ssh.stderr.fileno(), CHUNK)
+        if not data:
+            self.selector.unregister(self.ssh.stderr)
+            return
+        *lines, rest = (self.remote_log + data).split(b"\n")
+        self.remote_log = bytearray(rest[-512:])
+        for line in lines:
+            # Only the lines of the host end: ssh's own messages can name hosts and users.
+            if line.startswith(REMOTE_PREFIX):
+                emit_diagnostic(line[:500].decode("utf-8", "replace"))
+
+    def write_ssh(self) -> None:
+        try:
+            self.ssh_out.flush(self.ssh.stdin.fileno())
+        except OSError:
+            # The session is over; its end of output says so.
+            self.ssh_out = Outbox()
+
+    def from_host(self, mime: str, payload: bytes) -> None:
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest == self.last_sent:
+            emit_diagnostic(diagnostic_message("dropped:echo", "remote", len(payload)))
+            return
+        if self.helper is None:
+            emit_diagnostic(diagnostic_message("dropped:offline", "remote", len(payload)))
+            return
+        self.last_received, self.last_sent = digest, None
+        self.helper_out.put(encode_frame(mime, payload))
+        emit_diagnostic(diagnostic_message("applied", "remote", len(payload)))
 
 
 def main(argv: list[str]) -> int:
-    if argv and argv[0] == f"--{BRIDGE_COMMAND_IDENTITY}":
-        argv = argv[1:]
-    if len(argv) < 4 or argv[0] != "--routed":
+    if argv != [f"--{BRIDGE_COMMAND_IDENTITY}"]:
         return 64
-    poll_ms = int(argv[1])
-    ssh_argv = argv[2:]
-    return run_bridge(poll_ms, ssh_argv)
+    runtime = acquire_runtime()
+    try:
+        Bridge(
+            runtime.directory,
+            os.environ["DIARCHY_BRIDGE_HELPER"],
+            os.environ.get("SSH_BIN", "ssh"),
+            os.environ["DIARCHY_BRIDGE_ROUTE_SH"],
+            os.environ["DIARCHY_BRIDGE_ROUTE_MODE"],
+        ).run()
+    finally:
+        release_runtime(runtime)
+    return 0
 
 
 if __name__ == "__main__":

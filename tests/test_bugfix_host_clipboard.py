@@ -23,6 +23,24 @@ class WaylandRediscoveryTests(unittest.TestCase):
             self.discover({"WAYLAND_DISPLAY": "wayland-1"}, fake, refresh=True)["WAYLAND_DISPLAY"], "wayland-2"
         )
 
+    def test_discovery_picks_the_newest_instance_when_ssh_omits_the_display(self) -> None:
+        instances = json.dumps(
+            [
+                {"pid": 12, "instance": "old", "wl_socket": "wayland-0", "time": 1},
+                {"pid": 34, "instance": "current", "wl_socket": "wayland-1", "time": 2},
+            ]
+        ).encode()
+        calls: list[list[str]] = []
+
+        def check_output(argv: list[str], **kwargs: object) -> bytes:
+            calls.append(argv)
+            return instances
+
+        env = self.discover({"XDG_RUNTIME_DIR": "/run/user/1000"}, check_output=check_output)
+
+        self.assertEqual(calls, [["hyprctl", "instances", "-j"]])
+        self.assertEqual((env["XDG_RUNTIME_DIR"], env["WAYLAND_DISPLAY"]), ("/run/user/1000", "wayland-1"))
+
     def test_failed_rediscovery_keeps_the_known_socket(self) -> None:
         def broken(*args, **kwargs):
             raise FileNotFoundError("hyprctl")

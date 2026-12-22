@@ -4,14 +4,19 @@ import hashlib
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
+
+from tests.clipboard_fakes import WAIT, frame, wait_until
+from tests.test_clipboard_bridge import BridgeCase
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "client" / "diarchy-pasteboard.swift"
@@ -51,10 +56,6 @@ TOOL_SOURCE = textwrap.dedent(
 )
 
 
-def frame(mime: str, payload: bytes) -> bytes:
-    return f"CLIP2 {mime} {hashlib.sha256(payload).hexdigest()} {len(payload)}\n".encode() + payload
-
-
 class Helper:
     """A running helper; `frames` receives every (mime, payload) it writes."""
 
@@ -84,7 +85,7 @@ class Helper:
         self.process.stdin.write(data)
         self.process.stdin.flush()
 
-    def next_frame(self, timeout: float = 10.0) -> tuple[str, bytes]:
+    def next_frame(self, timeout: float = WAIT) -> tuple[str, bytes]:
         return self.frames.get(timeout=timeout)
 
     def close(self) -> None:
@@ -249,7 +250,69 @@ class PasteboardHelperTests(unittest.TestCase):
     def test_the_helper_exits_when_its_input_closes(self) -> None:
         helper = self.start_watching()
         helper.process.stdin.close()
-        self.assertEqual(helper.process.wait(timeout=5), 0)
+        self.assertEqual(helper.process.wait(timeout=WAIT), 0)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.access(SWIFTC, os.X_OK), "needs macOS with swiftc")
+class LinkWithTheHelperTests(BridgeCase):
+    """The real helper, bridge and host end, with a named pasteboard and a fake SSH and Wayland."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.build = Path(tempfile.mkdtemp(prefix="diarchy-link-test."))
+        cls.helper = cls.build / "diarchy-pasteboard"
+        cls.tool_binary = cls.build / "pbtool"
+        (cls.build / "pbtool.swift").write_text(TOOL_SOURCE)
+        for source, output in ((HELPER, cls.helper), (cls.build / "pbtool.swift", cls.tool_binary)):
+            subprocess.run([SWIFTC, "-framework", "AppKit", str(source), "-o", str(output)], check=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.build, ignore_errors=True)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.name = f"dev.diarchy.test.{uuid.uuid4().hex}"
+        self.addCleanup(subprocess.run, [str(self.tool_binary), self.name, "release"])
+        wrapper = f"#!/bin/sh\necho $$ >'{self.root}/helper.pid'\nexec '{self.helper}' --pasteboard {self.name}\n"
+        self.env["PASTEBOARD_BIN"] = str(self.tool("real-helper", wrapper))
+
+    def mac_text(self) -> bytes | None:
+        result = subprocess.run(
+            [str(self.tool_binary), self.name, "read", "public.utf8-plain-text"], stdout=subprocess.PIPE
+        )
+        return result.stdout if result.returncode == 0 else None
+
+    def mac_writes(self, *items: tuple[str, bytes]) -> None:
+        import base64
+
+        pairs = []
+        for index, (kind, data) in enumerate(items):
+            path = self.root / f"item{index}"
+            path.write_bytes(base64.b64encode(data))
+            pairs.append(f"{kind}={path}")
+        subprocess.run([str(self.tool_binary), self.name, "write", *pairs], check=True)
+
+    def test_copies_cross_and_password_items_stay_on_their_machine_also_after_a_reconnect(self) -> None:
+        process = self.connected()
+        for round_number in (1, 2):
+            with self.subTest(round=round_number):
+                mac = f"mac {round_number}".encode()
+                host = f"host {round_number}".encode()
+                self.mac_writes(("public.utf8-plain-text", mac))
+                self.wait_host_text(mac)
+                self.session.copy_text(host)
+                wait_until(lambda: self.mac_text() == host, "the Mac did not get the host text")
+
+                self.mac_writes(("public.utf8-plain-text", b"mac secret"), ("org.nspasteboard.ConcealedType", b"1"))
+                self.session.copy_text(b"host secret", **{"x-kde-passwordManagerHint": b"secret"})
+                time.sleep(1.0)
+                self.assertEqual(self.mac_text(), b"mac secret")
+                self.assertEqual(self.session.selection()["text/plain;charset=utf-8"], b"host secret")
+
+                process.send_signal(signal.SIGUSR1)
+                wait_until(lambda: len(self.session.watchers()) == round_number + 1, "no new session")
+                self.wait_state("on")
 
 
 if __name__ == "__main__":
