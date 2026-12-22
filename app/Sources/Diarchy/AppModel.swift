@@ -18,14 +18,7 @@ final class AppModel {
 
     /// Editable copy of the configuration; `sshUser` is empty until one is configured.
     var draft = DiarchyConfig(sshUser: "")
-    var checklist: ChecklistResult? {
-        didSet {
-            // The checklist has no probe while the host agent step fails, so the last answer is kept.
-            if let probe = checklist?.probe { hostSunshineInstalled = probe.components.sunshine.installed }
-        }
-    }
-    /// The last host probe said Sunshine is installed: a host reinstall from the checklist must keep it.
-    private(set) var hostSunshineInstalled = false
+    var checklist: ChecklistResult?
     var checklistRunning = false
     var mode = ModeSnapshot(mode: .off)
     var installLog: [String] = []
@@ -109,7 +102,8 @@ final class AppModel {
             screen: { await MacHardware.screenFacts() }, decodesAV1: MacHardware.decodesAV1,
             beforeStreamRestart: { await monitor.settled() }, connection: connection)
         backend = Backend(
-            paths: paths, store: ConfigStore(url: paths.configURL), runner: runner, controller: controller,
+            paths: paths, store: ConfigStore(url: paths.configURL, installedLoader: paths.installedConfigLoader),
+            runner: runner, controller: controller,
             link: LinkController(paths: paths, runner: runner), monitor: monitor, connection: connection)
         let events = SystemEvents()
         systemEvents = events
@@ -149,12 +143,16 @@ final class AppModel {
     }
 
     var statusLine: String {
-        StatusLine.make(config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error)
+        StatusLine.make(
+            config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error,
+            warning: mode.warning)
     }
 
     /// How the menu draws `statusLine`: the icon and its color (same inputs, so they never disagree).
     var statusTone: StatusLine.Tone {
-        StatusLine.tone(config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error)
+        StatusLine.tone(
+            config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error,
+            warning: mode.warning)
     }
 
     /// Whether the picker's segment for `target` can be chosen now: nothing else may be running, and `ModeAvailability`

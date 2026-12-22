@@ -35,6 +35,13 @@ public actor ConnectionGate {
         resumeWaiters()
     }
 
+    /// `drop`, but only when it need not wait; `false` when something holds the connection and nothing was done.
+    public func dropIfIdle(_ operation: @Sendable () async -> Void) async -> Bool {
+        guard holders == 0, !dropping else { return false }
+        await drop(operation)
+        return true
+    }
+
     /// Test hook: called each time a `hold` or a `drop` starts waiting.
     private var waitingObserver: (@Sendable () -> Void)?
 

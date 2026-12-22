@@ -16,6 +16,47 @@ private func sampleConfig() -> DiarchyConfig {
 }
 
 @Suite struct ConfigStoreTests {
+    /// The `diarchy-config.sh` of an older install knows fewer keys and stops at any other.
+    @Test func nothingIsWrittenUnderInstalledScriptsThatWouldRejectIt() throws {
+        try withTempDir { root in
+            let url = root.appendingPathComponent("diarchy.conf")
+            let loader = root.appendingPathComponent("diarchy-config.sh")
+            try "local keys='DIARCHY_SSH_USER DIARCHY_LAN_HOST DIARCHY_KVM_SIDE'\n"
+                .write(to: loader, atomically: true, encoding: .utf8)
+            let old = "# Managed by Diarchy\nDIARCHY_SSH_USER=omarchy\nDIARCHY_LAN_HOST=192.0.2.10\n"
+            try old.write(to: url, atomically: true, encoding: .utf8)
+            let store = ConfigStore(url: url, installedLoader: loader)
+            #expect(
+                throws: ConfigError(
+                    reason: "the installed Mac components are older than this app and would reject these settings. "
+                        + "Choose Install on This Mac in Settings › Connection, then try again.")
+            ) { try store.save(sampleConfig()) }
+            #expect(try String(contentsOf: url, encoding: .utf8) == old)
+            #expect(try store.load()?.sshUser == "omarchy")
+        }
+    }
+
+    @Test func aFirstSetupWithoutInstalledScriptsCanSave() throws {
+        try withTempDir { root in
+            let store = ConfigStore(
+                url: root.appendingPathComponent("diarchy.conf"),
+                installedLoader: root.appendingPathComponent("diarchy-config.sh"))
+            try store.save(sampleConfig())
+            #expect(try store.load() == sampleConfig())
+        }
+    }
+
+    @Test func theShippedScriptsAcceptEveryKeyTheAppWrites() throws {
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("client/diarchy-config.sh")
+        try #require(FileManager.default.fileExists(atPath: shipped.path))
+        try withTempDir { root in
+            try ConfigStore(url: root.appendingPathComponent("diarchy.conf"), installedLoader: shipped)
+                .save(sampleConfig())
+        }
+    }
+
     @Test func saveCreatesDirectory0700AndFile0600() throws {
         try withTempDir { root in
             let url = root.appendingPathComponent("config-dir/diarchy.conf")

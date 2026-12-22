@@ -203,11 +203,14 @@ public struct StreamStartResult: Equatable, Sendable {
     public var codecs: [String]
     /// The connector being captured.
     public var output: String
+    /// What the host's own check found wrong with the stream it started; an older agent does not say.
+    public var warning: String?
 
-    public init(encoder: String?, codecs: [String], output: String) {
+    public init(encoder: String?, codecs: [String], output: String, warning: String? = nil) {
         self.encoder = encoder
         self.codecs = codecs
         self.output = output
+        self.warning = warning
     }
 }
 

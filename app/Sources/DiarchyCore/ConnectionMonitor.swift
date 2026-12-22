@@ -22,7 +22,7 @@ public struct ConnectionRecovery: Equatable, Sendable {
 ///
 /// Only one repair or learning runs at a time; events that arrive meanwhile run the repair afterwards. New addresses
 /// are rendered into the Lan Mouse configuration; a rendering that fails is tried again at the next learning. The
-/// shared connection is dropped and the link reconnected to them once no operation holds the connection.
+/// shared connection is dropped, after a Mac event or for new addresses, only once no operation holds it.
 public actor ConnectionMonitor {
     private let paths: Paths
     private let runner: any CommandRunner
@@ -41,9 +41,11 @@ public actor ConnectionMonitor {
     private var learnedAt: ContinuousClock.Instant?
     /// The Lan Mouse configuration does not hold the newest addresses yet.
     private var renderDue = false
-    /// The shared connection and the link still use the previous addresses.
+    /// The shared connection is to be dropped, and the link reconnected after that.
+    private var resetDue = false
     private var relinkDue = false
-    private var relinking: Task<Void, Never>?
+    /// The drop that waits for the connection to be free.
+    private var waitingReset: Task<Void, Never>?
 
     private static let quiet: Duration = .seconds(2)
     private static let localTimeout: TimeInterval = 20
@@ -94,7 +96,7 @@ public actor ConnectionMonitor {
 
     /// Returns once no repair, learning or reconnect is pending or running.
     public func settled() async {
-        while let task = work ?? relinking { await task.value }
+        while let task = work ?? waitingReset { await task.value }
     }
 
     private func schedule() {
@@ -114,8 +116,9 @@ public actor ConnectionMonitor {
     }
 
     private func repair() async {
-        _ = await run("diarchy-ssh", ["--reset"])
+        // The link has its own ssh processes: it need not wait for the shared connection.
         _ = await run("diarchy-link", ["reconnect"])
+        await reset(relink: false)
         onRecovery(await learn())
     }
 
@@ -123,7 +126,10 @@ public actor ConnectionMonitor {
     /// them.
     private func learn() async -> ConnectionRecovery {
         var changed = false
-        if let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout), learned.succeeded {
+        await connection.hold()
+        let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout)
+        await connection.release()
+        if let learned, learned.succeeded {
             learnedAt = now()
             changed = learned.stdout.split(whereSeparator: \.isNewline).contains("changed=1")
         }
@@ -134,27 +140,39 @@ public actor ConnectionMonitor {
             recovery.addressesChanged = rendered.succeeded
             if !rendered.succeeded { recovery.error = rendered.firstErrorLine }
         }
-        if changed { relinkWhenIdle() }
+        // The link may run over Tailscale, and the menu's own polling would keep the shared connection there.
+        if changed { await reset(relink: true) }
         return recovery
     }
 
-    /// The shared connection and the link may run over Tailscale, and the menu's own polling would keep them there:
-    /// new ones take the LAN. Not under a running operation, and without holding back repairs while it waits.
-    private func relinkWhenIdle() {
-        relinkDue = true
-        guard relinking == nil else { return }
-        relinking = Task {
-            while relinkDue {
-                await connection.drop { await self.dropSharedConnection() }
-                _ = await run("diarchy-link", ["reconnect"])
+    /// Drops the shared connection, so that the next command makes a new one, and with `relink` moves the link to it.
+    /// At once when nothing holds the connection; else as soon as it is free, without holding back repairs.
+    private func reset(relink: Bool) async {
+        resetDue = true
+        if relink { relinkDue = true }
+        guard waitingReset == nil else { return }
+        if await connection.dropIfIdle({ await self.dropSharedConnection() }) {
+            await relinkIfDue()
+        } else {
+            waitingReset = Task {
+                while resetDue {
+                    await connection.drop { await self.dropSharedConnection() }
+                    await relinkIfDue()
+                }
+                waitingReset = nil
             }
-            relinking = nil
         }
     }
 
     private func dropSharedConnection() async {
-        relinkDue = false  // every change learned until now is served by this drop
+        resetDue = false  // every change known until now is served by this drop
         _ = await run("diarchy-ssh", ["--reset"])
+    }
+
+    private func relinkIfDue() async {
+        guard relinkDue else { return }
+        relinkDue = false
+        _ = await run("diarchy-link", ["reconnect"])
     }
 
     /// `nil` when the script is not installed or could not run to its end.

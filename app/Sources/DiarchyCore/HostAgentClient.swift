@@ -86,7 +86,8 @@ public struct HostAgentClient: Sendable {
         guard payload.serviceActive else {
             throw .malformedOutput("diarchy-host stream start reported service_active=false")
         }
-        return StreamStartResult(encoder: payload.encoder, codecs: payload.codecs, output: payload.output)
+        return StreamStartResult(
+            encoder: payload.encoder, codecs: payload.codecs, output: payload.output, warning: payload.warning)
     }
 
     /// The host's view of the machine: monitors, GPUs, encoder, installed tools. `rawJSON` keeps the whole line.
@@ -160,6 +161,7 @@ public struct HostAgentClient: Sendable {
         var encoder: String?
         var codecs: [String]
         var output: String
+        var warning: String?
     }
 
     /// Runs `diarchy-host <words> <flags>` and decodes the payload of its success envelope.

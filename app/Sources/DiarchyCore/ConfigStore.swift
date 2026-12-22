@@ -3,9 +3,12 @@ import Foundation
 /// Reads and atomically writes `diarchy.conf`.
 public struct ConfigStore: Sendable {
     public let url: URL
+    /// The `diarchy-config.sh` the installed scripts read the file with; `nil` when nothing has to be asked.
+    private let installedLoader: URL?
 
-    public init(url: URL) {
+    public init(url: URL, installedLoader: URL? = nil) {
         self.url = url
+        self.installedLoader = installedLoader
     }
 
     /// `DIARCHY_CONFIG` when non-empty, else `home/.config/diarchy/diarchy.conf`.
@@ -30,6 +33,7 @@ public struct ConfigStore: Sendable {
     /// directory, `fsync`, `rename`.
     public func save(_ config: DiarchyConfig) throws {
         let text = try ConfigCodec.render(config)
+        try requireInstalledScriptsToKnowEveryKey()
         let directory = url.deletingLastPathComponent()
         try Self.ensureDirectory(directory)
 
@@ -54,6 +58,17 @@ public struct ConfigStore: Sendable {
         guard close(descriptor) == 0 else { throw Self.posixError() }
         guard rename(temporary.path, url.path) == 0 else { throw Self.posixError() }
         published = true
+    }
+
+    /// The scripts of an older install stop at a key they do not know, which would leave a running KVM without its
+    /// connection. Without installed scripts (a first setup) anything may be written.
+    private func requireInstalledScriptsToKnowEveryKey() throws(ConfigError) {
+        guard let installedLoader, let script = try? String(contentsOf: installedLoader, encoding: .utf8) else { return }
+        guard ConfigCodec.keys.allSatisfy(script.contains) else {
+            throw ConfigError(
+                reason: "the installed Mac components are older than this app and would reject these settings. "
+                    + "Choose Install on This Mac in Settings › Connection, then try again.")
+        }
     }
 
     private static func ensureDirectory(_ directory: URL) throws {

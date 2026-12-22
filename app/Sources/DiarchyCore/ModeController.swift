@@ -17,10 +17,13 @@ public struct ModeSnapshot: Equatable, Sendable {
     public var mode: Mode
     /// Text to show after `Error: `; never carries the prefix itself.
     public var error: String?
+    /// What the host says is wrong with a stream that runs anyway.
+    public var warning: String?
 
-    public init(mode: Mode, error: String? = nil) {
+    public init(mode: Mode, error: String? = nil, warning: String? = nil) {
         self.mode = mode
         self.error = error
+        self.warning = warning
     }
 }
 
@@ -49,6 +52,7 @@ public actor ModeController {
 
     private var mode: Mode = .off
     private var error: String?
+    private var warning: String?
     /// The running Moonlight child, `nil` unless streaming.
     private var child: (any ChildProcess)?
     /// Identifies the child the exit watcher is waiting for; bumped once per started child. A watcher whose child was
@@ -63,12 +67,29 @@ public actor ModeController {
     private var pendingStop = false
     /// Callers of `waitUntilIdle` suspended until the running transition ends.
     private var idleWaiters: [CheckedContinuation<ModeSnapshot, Never>] = []
-    /// The generation of the stream that ran when the Mac went to sleep, until it was restarted.
-    private var sleptGeneration: Int?
-    /// When the Mac woke after that sleep; `nil` while the wake has not been announced yet.
-    private var wokeAt: ContinuousClock.Instant?
+    /// When the Mac went to sleep with a stream; `nil` once the wake was announced. The clock counts while it sleeps.
+    private var sleptAt: ContinuousClock.Instant?
+    /// The session whose Moonlight exited during that sleep, until the wake says whether the sleep broke it.
+    private var unexplainedExit: Int?
     /// Fired when the wake is announced, or when the stream that waits for it is no longer wanted.
     private var wakeNotice: OneShot?
+
+    /// A stream the sleep broke, being brought back. The mode stays `.streaming` meanwhile, so Off can be chosen.
+    private struct Restart {
+        let id: Int
+        /// The host `stream start` in flight: ending the stream waits for it, so that its `stream stop` comes after.
+        var attempt: Task<HostAgentError?, Never>?
+        /// Ends the pause between two attempts.
+        var pause: OneShot?
+        /// The time the host had to come back is over.
+        var expired = false
+    }
+
+    /// `nil` when none is wanted: ending the stream drops it, and its task then changes nothing.
+    private var restart: Restart?
+    private var restarts = 0
+    /// Only a test hook reads it.
+    private var restartTask: Task<Void, Never>?
 
     /// Limit for every local command (spec §11); ssh commands carry the agent client's own limit.
     private static let localTimeout: TimeInterval = 20
@@ -79,8 +100,11 @@ public actor ModeController {
         "Streaming is not installed on this Mac (use \"Install Streaming\" in Settings)."
     /// Time between SIGTERM and SIGKILL for the Moonlight child.
     private static let terminateGrace: Duration = .seconds(5)
-    /// A stream that dies this soon after a wake is taken to be broken by the sleep.
-    private static let wakeWindow: Duration = .seconds(30)
+    /// Sunshine's `ping_timeout` (`host/sunshine.conf`): after a longer sleep the host has ended the session.
+    private static let sessionTimeout: Duration = .seconds(10)
+    /// How long the host has to come back after a wake, and the pause between two attempts, in time the Mac is awake.
+    private static let restartLimit: Duration = .seconds(60)
+    private static let restartPause: Duration = .seconds(2)
     /// How long a stream that exited during a sleep waits for the wake to be announced, in time the Mac is awake.
     private static let wakeNoticeLimit: Duration = .seconds(10)
 
@@ -112,7 +136,7 @@ public actor ModeController {
         self.connection = connection
     }
 
-    public var snapshot: ModeSnapshot { ModeSnapshot(mode: mode, error: error) }
+    public var snapshot: ModeSnapshot { ModeSnapshot(mode: mode, error: error, warning: warning) }
 
     /// Suspends while a transition runs and returns the settled snapshot (at once when none runs). Callers are
     /// resumed by the state change that ends the transition, so nothing polls.
@@ -136,7 +160,7 @@ public actor ModeController {
     /// left.
     public func refresh() async -> ModeSnapshot {
         guard mode != .transitioning else { return snapshot }
-        if mode == .streaming { return finish(Outcome(mode: .streaming)) }
+        if mode == .streaming { return finish(Outcome(mode: .streaming, warning: warning)) }
 
         let startedAt = epoch
         let retriedStop = pendingStop ? await streamStopFailure() : nil
@@ -160,6 +184,12 @@ public actor ModeController {
             switch firstLine.dropFirst(prefix.count).split(whereSeparator: \.isWhitespace).first {
             case "enabled": return Outcome(mode: .kvm)
             case "disabled": return Outcome(mode: .off)
+            // Only the script of an older install says this. Reading it as KVM keeps Off selectable.
+            case "degraded":
+                return Outcome(
+                    mode: .kvm,
+                    error: "KVM from older Mac components is not fully running. Choose Off, then Install on This Mac in "
+                        + "Settings › Connection.")
             default: break
             }
         }
@@ -189,6 +219,7 @@ public actor ModeController {
     private struct Outcome {
         var mode: Mode
         var error: String?
+        var warning: String?
     }
 
     private func goOff(from: Mode) async -> Outcome {
@@ -261,27 +292,44 @@ public actor ModeController {
         return Outcome(mode: .off, error: failure)
     }
 
-    /// `diarchy-host stream start` → spawn `diarchy-stream`; either failing stops the host stream again. Both ends
-    /// get the same picture: the host as flags, `diarchy-stream` in its environment (which wins over the file).
-    private func startStreaming() async -> Outcome {
+    /// What both ends of a stream are asked for.
+    private struct StreamRequest {
+        var config: DiarchyConfig
+        var profile: StreamDisplayProfile
+
+        var options: StreamStartOptions {
+            StreamStartOptions(
+                output: config.streamOutput, mode: profile.mode, scale: profile.scale, audio: config.streamAudio)
+        }
+    }
+
+    private func streamRequest() async -> StreamRequest {
         // An absent, unreadable or invalid file gives the defaults (`diarchy-stream` then reports the file itself).
         let config = (try? ConfigStore(url: paths.configURL).load()) ?? DiarchyConfig(sshUser: "")
-        let profile = StreamDisplayProfile(config: config, screen: await screen())
+        return StreamRequest(config: config, profile: StreamDisplayProfile(config: config, screen: await screen()))
+    }
+
+    /// `diarchy-host stream start` → spawn `diarchy-stream`; either failing stops the host stream again.
+    private func startStreaming() async -> Outcome {
+        let request = await streamRequest()
         let started: StreamStartResult
         do throws(HostAgentError) {
-            started = try await agent.streamStart(
-                StreamStartOptions(
-                    output: config.streamOutput, mode: profile.mode, scale: profile.scale, audio: config.streamAudio))
+            started = try await agent.streamStart(request.options)
         } catch {
             _ = await streamStopFailure()  // best effort: the start error is the one that matters
             return Outcome(mode: .off, error: error.userMessage)
         }
+        return await showStream(started, request)
+    }
 
+    /// The Mac end of the host stream that just started. Both ends get the same picture: the host as flags,
+    /// `diarchy-stream` in its environment (which wins over the file).
+    private func showStream(_ started: StreamStartResult, _ request: StreamRequest) async -> Outcome {
         var environment = ProcessInfo.processInfo.environment
-        environment["DIARCHY_STREAM_RESOLUTION"] = profile.mode.resolution
-        environment["DIARCHY_STREAM_FPS"] = String(profile.mode.fps)
+        environment["DIARCHY_STREAM_RESOLUTION"] = request.profile.mode.resolution
+        environment["DIARCHY_STREAM_FPS"] = String(request.profile.mode.fps)
         environment["DIARCHY_STREAM_CODEC"] =
-            config.streamCodec.decided(hostCodecs: started.codecs, decodesAV1: decodesAV1).rawValue
+            request.config.streamCodec.decided(hostCodecs: started.codecs, decodesAV1: decodesAV1).rawValue
         let process: any ChildProcess
         do {
             process = try runner.spawn(
@@ -308,15 +356,20 @@ public actor ModeController {
             await self?.watcherFinished(watching)
         }
         windowActivator.bringToFront(pid: process.pid)
-        return Outcome(mode: .streaming)
+        return Outcome(mode: .streaming, warning: started.warning)
     }
 
-    /// Releases the child first so its exit is not mistaken for Moonlight quitting on its own, then terminates it
-    /// (TERM, the injected 5 s race, KILL) and stops the host stream.
+    /// Drops a restart that is under way, then releases the child first so its exit is not mistaken for Moonlight
+    /// quitting on its own, terminates it (TERM, the injected 5 s race, KILL) and stops the host stream.
     private func stopStreaming() async -> Outcome {
         windowActivator.cancel()
-        sleptGeneration = nil  // a restart that is waiting is no longer wanted
+        sleptAt = nil
+        unexplainedExit = nil
         wakeNotice?.fire()
+        let abandoned = restart
+        restart = nil
+        abandoned?.pause?.fire()
+        _ = await abandoned?.attempt?.value
         let process = child
         child = nil
         await process?.terminateThenKill(after: Self.terminateGrace, sleep: sleep)
@@ -325,40 +378,111 @@ public actor ModeController {
 
     // MARK: Sleep and wake
 
-    /// The Mac is about to sleep: a stream running now is one to bring back if the sleep breaks it.
+    /// The Mac is about to sleep.
     public func systemWillSleep() {
-        if child != nil { sleptGeneration = generation }
-        wokeAt = nil
+        if mode == .streaming { sleptAt = now() }
     }
 
+    /// After a sleep longer than the session survives, the stream that ran is replaced. Moonlight does not say that
+    /// it lost it: it waits behind an error dialog, and exits with 0 once that is closed. After a shorter sleep the
+    /// session lives and nothing is done.
     public func systemDidWake() {
-        wokeAt = now()
+        let slept = sleptAt.map { $0.duration(to: now()) } ?? .zero
+        sleptAt = nil
+        if slept > Self.sessionTimeout, mode == .streaming {
+            unexplainedExit = nil
+            startRestart()
+        }
         wakeNotice?.fire()
     }
 
-    /// Whether the stream of session `ended` is one a sleep broke. Moonlight exiting with 0 means the user closed
-    /// it. An exit can be seen before the wake is announced.
-    private func brokeInSleep(_ ended: Int, exitCode: Int32) -> Bool {
-        guard exitCode != 0, sleptGeneration == ended else { return false }
-        return wokeAt.map { $0.duration(to: now()) <= Self.wakeWindow } ?? true
+    private func startRestart() {
+        guard restart == nil else { return }  // one that is still trying goes on
+        restarts += 1
+        let id = restarts
+        restart = Restart(id: id)
+        let broken = child
+        child = nil
+        windowActivator.cancel()
+        restartTask = Task { await bringBack(id, replacing: broken) }
     }
 
-    /// Brings back the stream of session `ended`: waits for the wake to be announced, then for the connection to be
-    /// repaired, and starts it. The mode stays `.streaming` while it waits, so Off can be chosen. `false` when no
-    /// wake was announced in time, so the exit is an ordinary one.
-    private func restartStreaming(_ ended: Int) async -> Bool {
-        if wokeAt == nil { await waitForWakeNotice() }
-        guard sleptGeneration == ended else { return true }  // something else was chosen meanwhile
-        guard wokeAt != nil else { return false }
+    /// Ends the session the sleep broke and starts another once the connection is repaired, asking again while the
+    /// host is not back, for `restartLimit` at most.
+    private func bringBack(_ id: Int, replacing broken: (any ChildProcess)?) async {
+        let wait = sleepWhileAwake
+        let limit = Task {
+            try? await wait(Self.restartLimit)
+            if !Task.isCancelled { restartExpired(id) }
+        }
+        defer { limit.cancel() }
+        await broken?.terminateThenKill(after: Self.terminateGrace, sleep: sleep)
         await beforeStreamRestart()
-        guard sleptGeneration == ended else { return true }
-        sleptGeneration = nil
+        var failure: HostAgentError?
+        while restart?.id == id {
+            let attempt = Task { await attemptRestart(id) }
+            restart?.attempt = attempt
+            failure = await attempt.value
+            guard restart?.id == id, let failure, Self.isHostAway(failure), restart?.expired == false else { break }
+            await pauseRestart()
+            if restart?.expired == true { break }
+        }
+        guard restart?.id == id, let failure else { return }
+        restart = nil
         begin()
+        _ = await streamStopFailure()  // the old session or a start that timed out may still run
+        let reason =
+            Self.isHostAway(failure)
+            ? "The stream was not brought back: the host did not answer within 60 seconds after the Mac woke. "
+            : "The stream was not brought back after the sleep: "
+        finish(Outcome(mode: .off, error: reason + failure.userMessage))
+    }
+
+    /// One `stream start` of restart `id`; returns why the host did not start it. A restart that was dropped while
+    /// the host answered changes nothing: whoever dropped it stops the host stream.
+    private func attemptRestart(_ id: Int) async -> HostAgentError? {
         await connection.hold()
-        let outcome = await startStreaming()
+        var failure: HostAgentError?
+        let request = await streamRequest()
+        do throws(HostAgentError) {
+            let started = try await agent.streamStart(request.options)
+            if restart?.id == id {
+                let outcome = await showStream(started, request)
+                if restart?.id == id {
+                    restart = nil
+                    finish(outcome)
+                }
+            }
+        } catch {
+            failure = error
+        }
         await connection.release()
-        finish(outcome)
-        return true
+        return failure
+    }
+
+    private func pauseRestart() async {
+        let pause = OneShot()
+        restart?.pause = pause
+        let wait = sleepWhileAwake
+        let timer = Task {
+            try? await wait(Self.restartPause)
+            pause.fire()
+        }
+        await pause.wait()
+        timer.cancel()
+    }
+
+    private func restartExpired(_ id: Int) {
+        guard restart?.id == id else { return }
+        restart?.expired = true
+        restart?.pause?.fire()
+    }
+
+    private static func isHostAway(_ error: HostAgentError) -> Bool {
+        switch error {
+        case .transport, .timedOut: true
+        case .agent, .malformedOutput, .unsupportedSchema, .invalidArgument: false
+        }
     }
 
     private func waitForWakeNotice() async {
@@ -381,8 +505,14 @@ public actor ModeController {
         guard exited == generation, child != nil else { return }
         child = nil
         windowActivator.cancel()
-        if brokeInSleep(exited, exitCode: exitCode), await restartStreaming(exited) { return }
-        sleptGeneration = nil
+        if sleptAt != nil {
+            // Seen between the sleep and the announcement of the wake, which says whether the sleep broke the session.
+            unexplainedExit = exited
+            await waitForWakeNotice()
+            guard unexplainedExit == exited else { return }  // replaced or stopped meanwhile
+            unexplainedExit = nil
+            sleptAt = nil
+        }
         begin()
         var message = lifetime < Self.quickExit ? Self.quickExitMessage : nil
         if exitCode != 0 {
@@ -402,6 +532,9 @@ public actor ModeController {
     func exitWatcherFinished(generation: Int? = nil) async {
         await watchers[generation ?? newestWatcher]?.value
     }
+
+    /// Resolves once the restart of the last wake has ended: at once when that wake started none.
+    func restartFinished() async { await restartTask?.value }
 
     // MARK: Commands
 
@@ -492,6 +625,7 @@ public actor ModeController {
         epoch += 1
         mode = outcome.mode
         error = outcome.error
+        warning = outcome.warning
         onChange(snapshot)
         let settled = snapshot
         let waiting = idleWaiters
