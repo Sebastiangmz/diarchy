@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 # diarchy-ssh [--route auto|lan|tailscale] -- <remote words...>
 # diarchy-ssh [--route auto|lan|tailscale] --print-route
-# Select a route to the host and exec ssh with the route options.
-# --print-route only selects the route and prints route=lan|tailscale|none.
+# diarchy-ssh --reset
+# Run a command on the host over one shared ssh connection, kept in <config dir>/run. A live connection is used as it
+# is; without one a route is selected and a connection started, and if that fails the command runs on its own.
+# --print-route only prints route=lan|tailscale|none. --reset closes the shared connection.
 set -euo pipefail
 
 usage() {
-  printf 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale] (-- <remote words...> | --print-route)\n' >&2
+  printf 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale] (-- <remote words...> | --print-route) | --reset\n' >&2
   exit 64
 }
 
 mode=auto
 separator_seen=0
 print_route=0
+reset=0
+if [[ $# -eq 1 && $1 == --reset ]]; then
+  reset=1
+  shift
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --route)
@@ -34,10 +41,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-if [[ $print_route -eq 1 ]]; then
-  [[ $separator_seen -eq 0 && $# -eq 0 ]] || usage
-else
-  [[ $separator_seen -eq 1 ]] || usage
+if [[ $reset -eq 0 ]]; then
+  if [[ $print_route -eq 1 ]]; then
+    [[ $separator_seen -eq 0 && $# -eq 0 ]] || usage
+  else
+    [[ $separator_seen -eq 1 ]] || usage
+  fi
 fi
 case "$mode" in
   auto|lan|tailscale) ;;
@@ -55,6 +64,91 @@ fi
 # shellcheck source=diarchy-route.sh
 source "$route_sh"
 
+run_dir="$(diarchy_config_dir)/run"
+control_socket="$run_dir/s"
+route_file="$run_dir/route"
+lock="$run_dir/lock"
+# ssh expands %-tokens in the control path.
+control_option="ControlPath=$(diarchy_ssh_value "${control_socket//%/%%}")"
+
+master_alive() {
+  [[ -S "$control_socket" ]] \
+    && "$ssh_bin" -o "$control_option" -O check "$DIARCHY_SSH_ALIAS" </dev/null >/dev/null 2>&1
+}
+
+close_master() {
+  if [[ -S "$control_socket" ]]; then
+    "$ssh_bin" -o "$control_option" -O exit "$DIARCHY_SSH_ALIAS" </dev/null >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$control_socket" "$route_file"
+}
+
+if [[ $reset -eq 1 ]]; then
+  close_master
+  exit 0
+fi
+
+# What a connection was made with: the settings that decide where it goes and the pinned host key.
+signature() {
+  printf '%s|' "$DIARCHY_SSH_USER" "$DIARCHY_HOST_KEY_ALIAS" "$DIARCHY_SSH_PORT" "$DIARCHY_SSH_IDENTITY_FILE" \
+    "$DIARCHY_LAN_HOST" "$DIARCHY_TAILSCALE_HOST" $(diarchy_pinned_ed25519_keys)
+  printf '\n'
+}
+
+# Succeed when a live connection made for this configuration exists; sets master_route and master_host.
+master_current() {
+  local made_for
+  [[ -r "$route_file" ]] || return 1
+  { IFS= read -r master_route && IFS= read -r master_host && IFS= read -r made_for; } <"$route_file" || return 1
+  [[ "$made_for" == "$(signature)" ]] && master_alive
+}
+
+lock_held=0
+diag_file=
+cleanup() {
+  [[ -z "$diag_file" ]] || rm -f "$diag_file"
+  [[ $lock_held -eq 0 ]] || rm -f "$lock"
+}
+
+# Start the shared connection on the selected route unless one exists. Never fails: without it the command connects
+# on its own. Only one caller connects at a time; the others do not wait for it.
+start_master() {
+  local holder path_bytes
+  # ssh binds the socket under a name 17 characters longer and macOS allows 103 bytes.
+  path_bytes=$(printf '%s' "$control_socket" | wc -c)
+  [[ $path_bytes -le 86 ]] || return 0
+  (umask 077 && mkdir -p -- "$run_dir") 2>/dev/null && chmod 700 "$run_dir" || return 0
+  if ! ln -s "$$" "$lock" 2>/dev/null; then
+    holder=$(readlink "$lock" 2>/dev/null) || return 0
+    kill -0 "$holder" 2>/dev/null && return 0
+    rm -f "$lock"
+    ln -s "$$" "$lock" 2>/dev/null || return 0
+  fi
+  lock_held=1
+  if ! master_current; then
+    close_master
+    # A master that kept our stderr would hold the caller's pipe open for as long as it lives.
+    if "$ssh_bin" -M -N -f -o "$control_option" -o ControlPersist=300 "${diarchy_ssh_options[@]}" \
+      -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" </dev/null >/dev/null 2>&1; then
+      printf '%s\n' "$DIARCHY_ROUTE_NAME" "$DIARCHY_ROUTE_HOST" "$(signature)" >"$route_file"
+    fi
+  fi
+  rm -f "$lock"
+  lock_held=0
+}
+
+# Replace this shell with ssh. Extra options come first: ssh keeps the first value it reads for each.
+connect() {
+  cleanup
+  trap - EXIT INT TERM HUP
+  # `--` keeps a remote word that starts with `-` from being parsed as an ssh option.
+  exec "$ssh_bin" "$@"
+}
+
+# Signals exit 255 so the EXIT trap removes the files; exec never fires traps.
+trap cleanup EXIT
+trap 'exit 255' INT TERM HUP
+
 # Route selection must run in this shell (it fills diarchy_ssh_options), so its
 # stderr goes to a file: the success-path `route=...` line is discarded and a
 # failure prints the reason.
@@ -62,11 +156,19 @@ diag_file=$(mktemp "${TMPDIR:-${HOME:-}/Library/Caches}/diarchy-ssh.XXXXXX" 2>/d
   printf 'diarchy-ssh: cannot create temporary file\n' >&2
   exit 255
 }
-# Signals exit 255 so the EXIT trap removes the file; exec below never fires traps.
-trap 'rm -f "$diag_file"' EXIT
-trap 'exit 255' INT TERM HUP
-if ! select_diarchy_route "$mode" 2>"$diag_file"; then
-  if [[ $print_route -eq 1 ]] && ! grep -q '^diarchy-config:' "$diag_file"; then
+diarchy_route_load_config || exit 255
+
+if master_current && [[ $mode == auto || $mode == "$master_route" ]]; then
+  if [[ $print_route -eq 1 ]]; then
+    printf 'route=%s\n' "$master_route"
+    exit 0
+  fi
+  diarchy_route_use "$master_route" "$master_host"
+  connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+fi
+
+if ! diarchy_route_choose "$mode" 2>"$diag_file"; then
+  if [[ $print_route -eq 1 ]]; then
     printf 'route=none\n'
     exit 0
   fi
@@ -77,15 +179,14 @@ if [[ $print_route -eq 1 ]]; then
   printf 'route=%s\n' "$DIARCHY_ROUTE_NAME"
   exit 0
 fi
-trap - EXIT INT TERM HUP
-rm -f "$diag_file"
 
 if ! diarchy_host_key_pinned "$DIARCHY_HOST_KEY_ALIAS"; then
   printf 'diarchy-ssh: host key not confirmed. Open Diarchy and confirm the host key.\n' >&2
   exit 255
 fi
 
-# `--` keeps a remote word that starts with `-` from being parsed as an ssh option.
-exec "$ssh_bin" "${diarchy_ssh_options[@]}" \
-  -o ConnectTimeout=5 \
-  "$DIARCHY_SSH_ALIAS" -- "$@"
+start_master
+if master_current && [[ "$master_route" == "$DIARCHY_ROUTE_NAME" ]]; then
+  connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+fi
+connect "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
