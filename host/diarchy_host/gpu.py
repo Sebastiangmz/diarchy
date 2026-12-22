@@ -196,30 +196,35 @@ def nvidia_info(sysfs: Path, proc_root: Path, modprobe_dirs: Sequence[Path] = MO
     return {"driver_version": version, "modeset": modeset == "Y"}
 
 
-def render_conf(text: str, found: CaptureGpu | None) -> str:
-    """`text` with the managed `adapter_name`/`encoder` lines set for `found` (removed when `None`). Existing lines
-    are replaced where they are, duplicates dropped, missing ones appended; everything else is kept as is."""
+def render_conf(text: str, found: CaptureGpu | None, stream_audio: str | None = None) -> str:
+    """`text` with the managed `adapter_name`/`encoder` lines set for `found` (removed when `None`), and
+    `stream_audio` when given. Existing lines are replaced where they are, duplicates dropped, missing ones appended;
+    everything else is kept as is."""
     wanted = {} if found is None else {"adapter_name": found.render_node}
     if found is not None and found.encoder is not None:
         wanted["encoder"] = found.encoder
+    managed = MANAGED_KEYS
+    if stream_audio is not None:
+        managed += ("stream_audio",)
+        wanted["stream_audio"] = stream_audio
     lines = text.splitlines()
     out: list[str] = []
     placed: set[str] = set()
     for line in lines:
         match = _KEY_RE.match(line)
         key = match.group(1) if match else None
-        if key not in MANAGED_KEYS:
+        if key not in managed:
             out.append(line)
         elif key in wanted and key not in placed:
             out.append(f"{key} = {wanted[key]}")
             placed.add(key)
-    for key in MANAGED_KEYS:
+    for key in managed:
         if key in wanted and key not in placed:
             out.append(f"{key} = {wanted[key]}")
     return "\n".join(out) + "\n"
 
 
-def apply_to_conf(conf: Path, found: CaptureGpu | None) -> bool:
+def apply_to_conf(conf: Path, found: CaptureGpu | None, stream_audio: str | None = None) -> bool:
     """Rewrite `conf` atomically (mode 600). Only a managed file is touched: a missing file, or one without the
     `# Managed by diarchy` header, is left alone. Returns whether the file changed; raises `OSError`."""
     try:
@@ -228,7 +233,7 @@ def apply_to_conf(conf: Path, found: CaptureGpu | None) -> bool:
         return False
     if not text.startswith(HEADER_PREFIX):
         return False
-    rendered = render_conf(text, found)
+    rendered = render_conf(text, found, stream_audio)
     if rendered == text:
         return False
     descriptor, temporary = tempfile.mkstemp(prefix=f".{conf.name}.", dir=conf.parent)

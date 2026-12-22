@@ -167,7 +167,7 @@ class StreamTests(unittest.TestCase):
         with mock.patch.object(stream.common, "systemctl_user", side_effect=ctl), \
              mock.patch.object(stream.common, "unit_active", side_effect=lambda unit: unit in active), \
              mock.patch.object(stream.common, "unit_running", side_effect=lambda unit: unit in active), \
-             mock.patch.object(stream, "_encoder", return_value="vaapi"):
+             mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"])):
             self.assertEqual(stream.handle(["start"])["encoder"], "vaapi")
             self.assertEqual(stream.handle(["stop"]), {"service_active": False, "encoder": None})
         self.assertEqual(calls[0], ("stop", stream.common.UNIT_KVM))
@@ -207,7 +207,8 @@ class StreamTests(unittest.TestCase):
             os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(checker)
             with self.subTest(output=output, code=code):
                 self.assertEqual(stream.handle(["status"]), {"service_active": True, "encoder": "unknown"})
-                self.assertEqual(stream.handle(["start"]), {"service_active": True, "encoder": "unknown"})
+                self.assertEqual(stream.handle(["start"]),
+                                 {"service_active": True, "encoder": "unknown", "codecs": [], "output": None})
 
     def _free_port(self) -> int:
         probe = socket.socket()
@@ -244,7 +245,7 @@ class StreamTests(unittest.TestCase):
             patcher = mock.patch.object(stream.common, target, side_effect=side_effect)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(stream, "_encoder", return_value="vaapi")
+        patcher = mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"]))
         patcher.start()
         self.addCleanup(patcher.stop)
         return calls
@@ -269,7 +270,7 @@ class StreamTests(unittest.TestCase):
         self.addCleanup(lambda: [item.close() for item in listeners])
         self.addCleanup(thread.join)
         started = time.monotonic()
-        self.assertEqual(stream.handle(["start"]), {"service_active": True, "encoder": "vaapi"})
+        self.assertEqual(stream.handle(["start"])["service_active"], True)
         self.assertGreaterEqual(time.monotonic() - started, 0.4)
 
     def test_start_fails_when_sunshine_never_listens(self) -> None:
@@ -375,7 +376,7 @@ class StreamTests(unittest.TestCase):
         os.environ["DIARCHY_SYSFS_ROOT"] = str(sysfs.root)
         display = self.home / "display"
         body = f"print({display_output!r})\n" if display_output else "import sys\nsys.exit(1)\n"
-        display.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] == ['reconcile']\n{body}")
+        display.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] in (['reconcile'], ['status'])\n{body}")
         display.chmod(0o755)
         os.environ["DIARCHY_DISPLAY_BIN"] = str(display)
         conf_path = self.home / ".config/sunshine/sunshine.conf"
@@ -399,7 +400,8 @@ class StreamTests(unittest.TestCase):
     def test_start_pins_adapter_and_encoder_to_the_gpu_of_the_selected_output_before_starting_units(self) -> None:
         conf, seen = self._gpu_setup("eDP-1")
         self.assertEqual(stream.handle(["start"])["service_active"], True)
-        expected = f"{self.HEADER}\nlocale = en\nadapter_name = /dev/dri/renderD129\nencoder = vaapi\n"
+        expected = (f"{self.HEADER}\nlocale = en\nadapter_name = /dev/dri/renderD129\nencoder = vaapi\n"
+                    "stream_audio = enabled\n")
         self.assertEqual(seen, [expected])
         self.assertEqual(conf.read_text(), expected)
 
@@ -473,7 +475,8 @@ class StreamTests(unittest.TestCase):
         conf, seen = self._gpu_setup("eDP-1", conf=stale)
         stream.handle(["start"])
         self.assertEqual(
-            conf.read_text(), f"{self.HEADER}\nadapter_name = /dev/dri/renderD129\nlocale = en\nencoder = vaapi\n")
+            conf.read_text(),
+            f"{self.HEADER}\nadapter_name = /dev/dri/renderD129\nlocale = en\nencoder = vaapi\nstream_audio = enabled\n")
 
     def test_start_without_a_sunshine_conf_still_starts(self) -> None:
         conf, seen = self._gpu_setup("eDP-1")
@@ -498,14 +501,15 @@ class StreamTests(unittest.TestCase):
         conf, seen = self._gpu_setup("eDP-1")
         self.assertEqual(stream.handle(["configure"]), {"adapter_name": "/dev/dri/renderD129", "encoder": "vaapi"})
         self.assertEqual(conf.read_text(),
-                         f"{self.HEADER}\nlocale = en\nadapter_name = /dev/dri/renderD129\nencoder = vaapi\n")
+                         f"{self.HEADER}\nlocale = en\nadapter_name = /dev/dri/renderD129\nencoder = vaapi\n"
+                         "stream_audio = enabled\n")
         self.assertEqual(self._started, [])  # no systemctl call at all
 
     def test_configure_reports_nothing_pinned_when_no_gpu_resolves(self) -> None:
         conf, seen = self._gpu_setup("eDP-1", conf=f"{self.HEADER}\nencoder = nvenc\n")
         os.environ["DIARCHY_SYSFS_ROOT"] = str(self.home / "no-sysfs")
         self.assertEqual(stream.handle(["configure"]), {"adapter_name": None, "encoder": None})
-        self.assertEqual(conf.read_text(), f"{self.HEADER}\n")
+        self.assertEqual(conf.read_text(), f"{self.HEADER}\nstream_audio = enabled\n")
 
     def test_configure_fails_with_config_write_failed_when_the_conf_cannot_be_rewritten(self) -> None:
         conf, seen = self._gpu_setup("eDP-1")
@@ -580,6 +584,145 @@ class StreamTests(unittest.TestCase):
         Path(os.environ["HYPRCTL_BIN"]).write_text("#!/bin/sh\necho '[]'\n")
         self.assertEqual(stream.handle(["stop"]), {"service_active": False, "encoder": None})
         self.assertFalse(log.exists())
+
+    # --- the requested display and audio --------------------------------------------------------------------------
+
+    def _logging_display(self, output: str = "DIARCHY") -> Path:
+        log = self.home / "display-calls.log"
+        display = self.home / "display-logging"
+        display.write_text(f"#!{sys.executable}\nimport sys\n"
+                           f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\nprint({output!r})\n")
+        display.chmod(0o755)
+        os.environ["DIARCHY_DISPLAY_BIN"] = str(display)
+        return log
+
+    def _managed_conf(self, extra: str = "") -> Path:
+        conf = self.home / ".config/sunshine/sunshine.conf"
+        conf.write_text(f"{self.HEADER}\nlocale = en\n{extra}")
+        os.environ["DIARCHY_SYSFS_ROOT"] = str(self.home / "no-sysfs")
+        return conf
+
+    def test_start_reports_the_codecs_and_the_captured_output(self) -> None:
+        self._install_sunshine()
+        self._logging_display("DIARCHY")
+        self._fake_units(set())
+        self.assertEqual(stream.handle(["start", "--output", "virtual"]),
+                         {"service_active": True, "encoder": "vaapi", "codecs": ["h264", "hevc"], "output": "DIARCHY"})
+
+    def test_start_reads_the_codecs_from_the_checker_of_this_invocation(self) -> None:
+        self._install_sunshine()
+        self._logging_display("eDP-1")
+        systemctl = self.home / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 0\n")
+        systemctl.chmod(0o755)
+        os.environ["SYSTEMCTL_BIN"] = str(systemctl)
+        checker = self.home / "checker"
+        checker.write_text('#!/bin/sh\n[ "$*" = --capabilities ] || exit 64\necho "nvenc h264 hevc av1"\n')
+        checker.chmod(0o755)
+        os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(checker)
+        self.assertEqual(stream.handle(["start"]),
+                         {"service_active": True, "encoder": "nvenc", "codecs": ["h264", "hevc", "av1"],
+                          "output": "eDP-1"})
+        self.assertEqual(stream.handle(["status"]), {"service_active": True, "encoder": "nvenc"})
+
+    def test_start_saves_the_display_and_sets_the_audio(self) -> None:
+        self._install_sunshine()
+        self._logging_display()
+        conf = self._managed_conf("stream_audio = enabled\n")
+        self._fake_units(set())
+        stream.handle(["start", "--output", "virtual", "--mode", "2560x1664@60", "--scale", "1.6", "--audio", "off"])
+        self.assertEqual((self.home / "display.env").read_text(),
+                         "PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=2560x1664@60\nHEADLESS_SCALE=1.6\n")
+        self.assertEqual(conf.read_text(), f"{self.HEADER}\nlocale = en\nstream_audio = disabled\n")
+        stream.handle(["start"])  # audio is on unless it is turned off
+        self.assertEqual((self.home / "display.env").read_text(), "PHYSICAL_OUTPUT=auto\n")
+        self.assertEqual(conf.read_text(), f"{self.HEADER}\nlocale = en\nstream_audio = enabled\n")
+
+    def test_mode_and_scale_limits(self) -> None:
+        self._install_sunshine()
+        self._logging_display()
+        self._fake_units(set())
+        for args in (["--mode", "640x480@24"], ["--mode", "7680x4320@240"], ["--scale", "1.6"],
+                     ["--mode", "3024x1964@120", "--scale", "2"], ["--mode", "1920x1080@60", "--scale", "1.25"]):
+            with self.subTest(args=args):
+                self.assertTrue(stream.handle(["start", *args])["service_active"])
+
+    def test_bad_display_options_are_usage_errors_before_anything_changes(self) -> None:
+        self._install_sunshine()
+        log = self._logging_display()
+        calls = self._fake_units({stream.common.UNIT_KVM})
+        bad = [["--mode", "638x480@60"], ["--mode", "7682x4320@60"], ["--mode", "1920x478@60"],
+               ["--mode", "1920x4322@60"], ["--mode", "1920x1080@23"], ["--mode", "1920x1080@241"],
+               ["--mode", "1920x1080"], ["--mode", "1920x1080@59.94"], ["--mode", "0640x480@60"],
+               ["--mode", "1920x1080@60\n"], ["--mode", "1920x1080@60;id"],
+               ["--scale", "3"], ["--scale", "1.60"], ["--scale", "0"],
+               ["--mode", "1366x768@60", "--scale", "1.5"], ["--mode", "1920x1082@60", "--scale", "1.25"],
+               ["--audio", "yes"], ["--audio"], ["--mode", "1920x1080@60", "--mode", "1920x1080@60"],
+               ["--bitrate", "5"], ["--output", "DP 1"]]
+        for command in ("start", "configure"):
+            for args in bad:
+                with self.subTest(command=command, args=args):
+                    with self.assertRaises(stream.AgentError) as ctx:
+                        stream.handle([command, *args])
+                    self.assertEqual(ctx.exception.code, "usage")
+        self.assertEqual(calls, [])
+        self.assertFalse(log.exists())
+        self.assertFalse((self.home / "display.env").exists())
+
+    def test_changing_mode_scale_or_audio_restarts_running_streaming(self) -> None:
+        self._install_sunshine()
+        self._logging_display()
+        self._managed_conf()
+        calls = self._fake_units({stream.common.UNIT_STREAM_DISPLAY, stream.common.UNIT_STREAM_SUNSHINE})
+        base = ["start", "--output", "virtual", "--mode", "2560x1664@60", "--scale", "1.6", "--audio", "on"]
+        stream.handle(base)
+        for change in ([], ["--mode", "1920x1080@60"], ["--scale", "2"], ["--audio", "off"]):
+            args = list(base)
+            if change:
+                args[args.index(change[0]) + 1] = change[1]
+            with self.subTest(change=change):
+                stream.handle(base)
+                calls.clear()
+                stream.handle(args)
+                restarted = [call for call in calls if call[0] == "restart"]
+                self.assertEqual(len(restarted), 1 if change else 0, calls)
+
+    def test_configure_with_virtual_only_reads_the_display(self) -> None:
+        log = self._logging_display()
+        self._managed_conf()
+        stream.handle(["configure", "--output", "virtual", "--mode", "2560x1664@60"])
+        self.assertEqual(log.read_text().splitlines(), ["status"])
+
+    def test_a_start_that_never_listens_gives_the_windows_back(self) -> None:
+        self._install_sunshine()
+        log = self._logging_display()
+        os.environ["DIARCHY_SUNSHINE_PROBE_ADDR"] = f"127.0.0.1:{self._free_port()}"
+        os.environ["DIARCHY_SUNSHINE_READY_TIMEOUT"] = "0.3"
+        active = {stream.common.UNIT_KVM}
+        self._fake_units(active)
+        with self.assertRaises(stream.AgentError) as ctx:
+            stream.handle(["start", "--output", "virtual"])
+        self.assertEqual(ctx.exception.code, "service_failed")
+        self.assertEqual(log.read_text().splitlines()[-1], "restore")
+        self.assertEqual(active, {stream.common.UNIT_KVM})
+
+    def test_an_interrupted_start_gives_the_windows_back(self) -> None:
+        self._install_sunshine()
+        log = self._logging_display()
+        self._fake_units(set())
+        with mock.patch.object(stream, "_wait_listening", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                stream.handle(["start", "--output", "virtual"])
+        self.assertEqual(log.read_text().splitlines()[-1], "restore")
+
+    def test_stop_gives_the_windows_back_even_when_a_unit_will_not_stop(self) -> None:
+        log = self._logging_display("eDP-1")
+        self._fake_units({stream.common.UNIT_STREAM_SUNSHINE},
+                         failing_stop=frozenset({stream.common.UNIT_STREAM_SUNSHINE}))
+        with self.assertRaises(stream.AgentError) as ctx:
+            stream.handle(["stop"])
+        self.assertIn("Access denied", ctx.exception.message)
+        self.assertEqual(log.read_text().splitlines(), ["restore"])
 
     def test_pair_hanging_server_is_bounded_by_deadline(self) -> None:
         _Sunshine.sleep_seconds = 1.0
