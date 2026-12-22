@@ -1,0 +1,419 @@
+#!/usr/bin/env bash
+# The link between the Mac and the host: the clipboard bridge and the file portals. It runs in every mode.
+set -euo pipefail
+umask 077
+
+PGREP_BIN=${PGREP_BIN:-/usr/bin/pgrep}
+OPEN_BIN=${OPEN_BIN:-/usr/bin/open}
+PS_BIN=${PS_BIN:-/bin/ps}
+KILL_BIN=${KILL_BIN:-/bin/kill}
+SLEEP_BIN=${SLEEP_BIN:-/bin/sleep}
+NOHUP_BIN=${NOHUP_BIN:-/usr/bin/nohup}
+CLIPBOARD_BRIDGE_BIN=${CLIPBOARD_BRIDGE_BIN:-$HOME/.local/bin/diarchy-clipboard-bridge}
+PASTEBOARD_BIN=${PASTEBOARD_BIN:-$HOME/.local/bin/diarchy-pasteboard}
+CLIPBOARD_BRIDGE_IDENTITY=diarchy-clipboard-bridge-runtime-v1
+RUNTIME_BASE=${TMPDIR:-$HOME/Library/Caches}
+CLIPBOARD_RUNTIME_DIR=$RUNTIME_BASE/diarchy-clipboard-bridge-$(id -u)
+CLIPBOARD_DEBUG_LOG=$RUNTIME_BASE/diarchy-clipboard-bridge-debug-$(id -u).log
+FILE_PORTAL_APP=${FILE_PORTAL_APP:-$HOME/Applications/Diarchy File Portal.app}
+FILE_PORTAL_EXECUTABLE=$FILE_PORTAL_APP/Contents/MacOS/diarchy-file-portal
+FILE_PORTAL_RECEIVER_BIN=${FILE_PORTAL_RECEIVER_BIN:-$HOME/.local/bin/diarchy-file-portal-receiver}
+FILE_PORTAL_SENDER_BIN=${FILE_PORTAL_SENDER_BIN:-$HOME/.local/bin/diarchy-file-portal-send}
+FILE_PORTAL_RUNTIME_DIR=${FILE_PORTAL_RUNTIME_DIR:-$RUNTIME_BASE/diarchy-file-portal-$(id -u)}
+LINK_ACTION_LOCK_DIR=${LINK_ACTION_LOCK_DIR:-$RUNTIME_BASE/diarchy-link-action-$(id -u).lock}
+LINK_ACTION_LOCK_TAKEN=0
+LINK_ACTION_SIGNAL=0
+USAGE="usage: diarchy-link {on|off|status|reconnect}"
+
+fail() {
+  printf 'diarchy-link: %s\n' "$*" >&2
+  exit 1
+}
+
+# Create a private runtime directory. Refuse a symlink or a directory that
+# another user owns, so a local attacker cannot pre-create it.
+ensure_runtime_dir() {
+  local dir=$1
+  [[ ! -L $dir ]] || return 1
+  mkdir -p -- "$(dirname -- "$dir")" || return 1
+  [[ -d $dir ]] || mkdir -m 700 -- "$dir" || return 1
+  [[ -d $dir && -O $dir ]]
+}
+
+release_action_lock() {
+  if (( LINK_ACTION_LOCK_TAKEN )); then
+    rm -f -- "$LINK_ACTION_LOCK_DIR/pid" >/dev/null 2>&1 || true
+    rmdir -- "$LINK_ACTION_LOCK_DIR" >/dev/null 2>&1 || true
+    LINK_ACTION_LOCK_TAKEN=0
+  fi
+}
+
+acquire_action_lock() {
+  local owner modified
+  for _ in {1..100}; do
+    if mkdir -p -- "$(dirname -- "$LINK_ACTION_LOCK_DIR")" && [[ ! -L $LINK_ACTION_LOCK_DIR ]] && mkdir -m 700 -- "$LINK_ACTION_LOCK_DIR" 2>/dev/null; then
+      LINK_ACTION_LOCK_TAKEN=1
+      trap release_action_lock EXIT
+      trap 'LINK_ACTION_SIGNAL=130' INT
+      trap 'LINK_ACTION_SIGNAL=143' TERM
+      printf '%s\n' "$$" >"$LINK_ACTION_LOCK_DIR/pid"
+      return 0
+    fi
+    if [[ -f $LINK_ACTION_LOCK_DIR/pid ]]; then
+      IFS= read -r owner <"$LINK_ACTION_LOCK_DIR/pid" || owner=
+      if [[ $owner =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$owner" >/dev/null 2>&1; then
+        rm -f -- "$LINK_ACTION_LOCK_DIR/pid" >/dev/null 2>&1 || true
+        rmdir -- "$LINK_ACTION_LOCK_DIR" >/dev/null 2>&1 || true
+        continue
+      fi
+    elif [[ -d $LINK_ACTION_LOCK_DIR && ! -L $LINK_ACTION_LOCK_DIR ]]; then
+      # A kill between mkdir and the pid write leaves a lock without a pid file. Give a live owner 30 s to write it.
+      modified=$(/usr/bin/stat -f %m -- "$LINK_ACTION_LOCK_DIR" 2>/dev/null) || modified=
+      if [[ $modified =~ ^[0-9]+$ ]] && (( $(date +%s) - modified > 30 )); then
+        rmdir -- "$LINK_ACTION_LOCK_DIR" >/dev/null 2>&1 || true
+        continue
+      fi
+    fi
+    "$SLEEP_BIN" 0.1
+  done
+  return 1
+}
+
+run_locked() {
+  local result=0
+  acquire_action_lock || fail "another link action is in progress; try again"
+  "$@" || result=$?
+  release_action_lock
+  trap - EXIT INT TERM
+  if (( LINK_ACTION_SIGNAL != 0 )); then
+    return "$LINK_ACTION_SIGNAL"
+  fi
+  return "$result"
+}
+
+# pgrep reads the pattern as an extended regular expression; a home path can hold `+`, `(` or `[`.
+regex_escape() {
+  printf '%s' "$1" | /usr/bin/sed -E 's/[][\\.*+?(){}|^$]/\\&/g'
+}
+
+# --- clipboard bridge
+
+clipboard_installed() {
+  command -v -- "$CLIPBOARD_BRIDGE_BIN" >/dev/null 2>&1 && [[ -x $PASTEBOARD_BIN ]]
+}
+
+clipboard_pid() {
+  local pid_file=$CLIPBOARD_RUNTIME_DIR/pid value
+  [[ -f $pid_file ]] || return 1
+  IFS= read -r value <"$pid_file" || return 1
+  [[ $value =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$value"
+}
+
+clipboard_pid_is_verified() {
+  local command
+  command=$("$PS_BIN" -p "$1" -o command= 2>/dev/null || true)
+  [[ -n $command ]] || return 1
+  [[ " $command " == *" --$CLIPBOARD_BRIDGE_IDENTITY "* ]]
+}
+
+clipboard_running_pid() {
+  local pid
+  pid=$(clipboard_pid) && clipboard_pid_is_verified "$pid" && printf '%s\n' "$pid"
+}
+
+clipboard_cleanup_runtime() {
+  rm -f -- "$CLIPBOARD_RUNTIME_DIR/pid" "$CLIPBOARD_RUNTIME_DIR/state" "$CLIPBOARD_RUNTIME_DIR/stop-failed" \
+    >/dev/null 2>&1 || true
+  rmdir -- "$CLIPBOARD_RUNTIME_DIR" >/dev/null 2>&1 || true
+}
+
+# on, connecting, outdated and crashed come from the running bridge; off and absent when there is none.
+clipboard_status() {
+  local state=
+  if [[ -e $CLIPBOARD_RUNTIME_DIR/pid ]]; then
+    if ! clipboard_running_pid >/dev/null || [[ -e $CLIPBOARD_RUNTIME_DIR/stop-failed ]]; then
+      printf 'crashed\n'
+      return 0
+    fi
+    [[ ! -f $CLIPBOARD_RUNTIME_DIR/state ]] || IFS= read -r state <"$CLIPBOARD_RUNTIME_DIR/state" || true
+    case $state in
+      on|connecting|outdated|crashed) printf '%s\n' "$state" ;;
+      *) printf 'connecting\n' ;;
+    esac
+    return 0
+  fi
+  if clipboard_installed; then
+    printf 'off\n'
+  else
+    printf 'absent\n'
+  fi
+}
+
+clipboard_start() {
+  if clipboard_running_pid >/dev/null; then
+    [[ ! -e $CLIPBOARD_RUNTIME_DIR/stop-failed ]]
+    return
+  fi
+  clipboard_cleanup_runtime
+  # SIGUSR1 stays ignored until the bridge installs its handler, so an early reconnect cannot kill it.
+  (
+    trap '' USR1
+    if [[ ${DIARCHY_CLIPBOARD_DEBUG:-0} == 1 ]]; then
+      export DIARCHY_CLIPBOARD_DEBUG_LOG=$CLIPBOARD_DEBUG_LOG
+    fi
+    exec "$NOHUP_BIN" "$CLIPBOARD_BRIDGE_BIN"
+  ) >/dev/null 2>&1 &
+  for _ in {1..150}; do
+    clipboard_running_pid >/dev/null && return 0
+    "$SLEEP_BIN" 0.1
+  done
+  return 1
+}
+
+# Send TERM, then KILL, to the process that `$1 pid` verifies. Fails when it is still there.
+stop_verified() {
+  local verify=$1 pid=$2
+  "$KILL_BIN" -TERM "$pid" >/dev/null 2>&1 || true
+  for _ in {1..20}; do
+    "$verify" "$pid" || return 0
+    "$SLEEP_BIN" 0.1
+  done
+  "$KILL_BIN" -KILL "$pid" >/dev/null 2>&1 || true
+  for _ in {1..10}; do
+    "$verify" "$pid" || return 0
+    "$SLEEP_BIN" 0.1
+  done
+  return 1
+}
+
+clipboard_stop() {
+  local pid
+  if ! pid=$(clipboard_running_pid); then
+    [[ ! -e $CLIPBOARD_RUNTIME_DIR/pid ]] || clipboard_cleanup_runtime
+    return 0
+  fi
+  if stop_verified clipboard_pid_is_verified "$pid"; then
+    clipboard_cleanup_runtime
+  else
+    : >"$CLIPBOARD_RUNTIME_DIR/stop-failed"
+  fi
+}
+
+# --- file portals: the receiver and the File Portal app
+
+file_portals_installed() {
+  [[ -x $FILE_PORTAL_EXECUTABLE && -x $FILE_PORTAL_SENDER_BIN ]] \
+    && command -v -- "$FILE_PORTAL_RECEIVER_BIN" >/dev/null 2>&1
+}
+
+file_portal_pid() {
+  local pid_file=$FILE_PORTAL_RUNTIME_DIR/$1.pid value
+  [[ -f $pid_file ]] || return 1
+  IFS= read -r value <"$pid_file" || return 1
+  [[ $value =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$value"
+}
+
+file_portal_pid_is_verified() {
+  local component=$1 pid=$2 expected command interpreter
+  command=$("$PS_BIN" -p "$pid" -o command= 2>/dev/null || true)
+  [[ -n $command ]] || return 1
+  if [[ $component == app ]]; then
+    [[ $command == "$FILE_PORTAL_EXECUTABLE" ]]
+    return
+  fi
+  expected=$FILE_PORTAL_RECEIVER_BIN
+  [[ $command == "$expected" ]] && return 0
+  [[ $command == *" $expected" ]] || return 1
+  interpreter=${command%" $expected"}
+  [[ -n $interpreter && $interpreter != *[[:space:]]* ]]
+}
+
+receiver_is_verified() { file_portal_pid_is_verified receiver "$1"; }
+app_is_verified() { file_portal_pid_is_verified app "$1"; }
+
+file_portal_running_pid() {
+  local pid
+  pid=$(file_portal_pid "$1") && file_portal_pid_is_verified "$1" "$pid" && printf '%s\n' "$pid"
+}
+
+file_portal_cleanup_runtime() {
+  local component=$1
+  rm -f -- "$FILE_PORTAL_RUNTIME_DIR/$component.pid" "$FILE_PORTAL_RUNTIME_DIR/$component.stop-failed" \
+    >/dev/null 2>&1 || true
+  [[ $component != receiver ]] || rm -f -- "$FILE_PORTAL_RUNTIME_DIR/receiver.ready" >/dev/null 2>&1 || true
+  rmdir -- "$FILE_PORTAL_RUNTIME_DIR" >/dev/null 2>&1 || true
+}
+
+file_portal_component_status() {
+  local component=$1
+  if [[ -e $FILE_PORTAL_RUNTIME_DIR/$component.pid ]]; then
+    if ! file_portal_running_pid "$component" >/dev/null || [[ -e $FILE_PORTAL_RUNTIME_DIR/$component.stop-failed ]]; then
+      printf 'crashed\n'
+    elif [[ $component == receiver && ! -f $FILE_PORTAL_RUNTIME_DIR/receiver.ready ]]; then
+      # The receiver marks itself ready once the host answered.
+      printf 'connecting\n'
+    else
+      printf 'on\n'
+    fi
+  elif file_portals_installed; then
+    printf 'off\n'
+  else
+    printf 'absent\n'
+  fi
+}
+
+file_portals_status() {
+  local receiver_state app_state
+  receiver_state=$(file_portal_component_status receiver)
+  app_state=$(file_portal_component_status app)
+  case $receiver_state:$app_state in
+    off:off) printf 'off\n' ;;
+    absent:absent) printf 'absent\n' ;;
+    on:on) printf 'on\n' ;;
+    connecting:on) printf 'connecting\n' ;;
+    *) printf 'crashed\n' ;;
+  esac
+}
+
+file_portal_start_receiver() {
+  if file_portal_running_pid receiver >/dev/null; then
+    [[ ! -e $FILE_PORTAL_RUNTIME_DIR/receiver.stop-failed ]]
+    return
+  fi
+  file_portal_cleanup_runtime receiver
+  ensure_runtime_dir "$FILE_PORTAL_RUNTIME_DIR" || return 1
+  (
+    trap '' USR1
+    DIARCHY_FILE_PORTAL_READY_FILE=$FILE_PORTAL_RUNTIME_DIR/receiver.ready \
+      exec "$NOHUP_BIN" "$FILE_PORTAL_RECEIVER_BIN"
+  ) >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$FILE_PORTAL_RUNTIME_DIR/receiver.pid"
+  for _ in {1..100}; do
+    file_portal_running_pid receiver >/dev/null && return 0
+    "$SLEEP_BIN" 0.1
+  done
+  return 1
+}
+
+file_portal_record_app_pid() {
+  local pid
+  IFS= read -r pid < <("$PGREP_BIN" -f -x "$(regex_escape "$FILE_PORTAL_EXECUTABLE")" 2>/dev/null) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  ensure_runtime_dir "$FILE_PORTAL_RUNTIME_DIR" || return 1
+  printf '%s\n' "$pid" >"$FILE_PORTAL_RUNTIME_DIR/app.pid"
+}
+
+file_portal_start_app() {
+  if file_portal_running_pid app >/dev/null; then
+    [[ ! -e $FILE_PORTAL_RUNTIME_DIR/app.stop-failed ]]
+    return
+  fi
+  file_portal_cleanup_runtime app
+  "$OPEN_BIN" -g "$FILE_PORTAL_APP" || return 1
+  for _ in {1..50}; do
+    file_portal_record_app_pid >/dev/null 2>&1 || true
+    file_portal_running_pid app >/dev/null && return 0
+    "$SLEEP_BIN" 0.1
+  done
+  return 1
+}
+
+file_portal_stop() {
+  local component=$1 pid
+  if ! pid=$(file_portal_running_pid "$component"); then
+    [[ ! -e $FILE_PORTAL_RUNTIME_DIR/$component.pid ]] || file_portal_cleanup_runtime "$component"
+    return 0
+  fi
+  if stop_verified "${component}_is_verified" "$pid"; then
+    file_portal_cleanup_runtime "$component"
+  else
+    : >"$FILE_PORTAL_RUNTIME_DIR/$component.stop-failed"
+  fi
+}
+
+# --- commands
+
+status() {
+  local clipboard files link
+  clipboard=$(clipboard_status)
+  files=$(file_portals_status)
+  case $clipboard:$files in
+    on:on) link=on ;;
+    off:off) link=off ;;
+    off:absent|absent:off|absent:absent) link=absent ;;
+    outdated:*|*:outdated) link=outdated ;;
+    on:connecting|connecting:on|connecting:connecting) link=connecting ;;
+    *) link=degraded ;;
+  esac
+  printf 'Diarchy Link: %s (clipboard: %s, files: %s)\n' "$link" "$clipboard" "$files"
+  [[ $link == on ]]
+}
+
+rollback_started() {
+  local started_clipboard=$1 started_receiver=$2 started_app=$3
+  [[ $started_receiver != 1 ]] || file_portal_stop receiver
+  [[ $started_app != 1 ]] || file_portal_stop app
+  [[ $started_clipboard != 1 ]] || clipboard_stop
+}
+
+turn_on() {
+  local started_clipboard=0 started_receiver=0 started_app=0
+  clipboard_installed || fail "clipboard bridge is not installed; run the Mac setup in Diarchy"
+  file_portals_installed || fail "file portals are not installed; run the Mac setup in Diarchy"
+  clipboard_running_pid >/dev/null || started_clipboard=1
+  file_portal_running_pid receiver >/dev/null || started_receiver=1
+  file_portal_running_pid app >/dev/null || started_app=1
+  if ! clipboard_start; then
+    rollback_started "$started_clipboard" 0 0
+    fail "clipboard bridge did not start; run diarchy-clipboard-file-transfer-client-doctor"
+  fi
+  if ! file_portal_start_receiver; then
+    rollback_started "$started_clipboard" "$started_receiver" 0
+    fail "file portal receiver did not start; run diarchy-clipboard-file-transfer-client-doctor"
+  fi
+  if ! file_portal_start_app; then
+    rollback_started "$started_clipboard" "$started_receiver" "$started_app"
+    fail "file portal app did not start; run diarchy-clipboard-file-transfer-client-doctor"
+  fi
+  if (( started_clipboard || started_receiver || started_app )); then
+    printf 'Diarchy Link: started\n'
+  else
+    printf 'Diarchy Link: already running\n'
+  fi
+}
+
+turn_off() {
+  local was_running=0
+  if [[ -e $CLIPBOARD_RUNTIME_DIR/pid || -e $FILE_PORTAL_RUNTIME_DIR/receiver.pid || -e $FILE_PORTAL_RUNTIME_DIR/app.pid ]]; then
+    was_running=1
+  fi
+  file_portal_stop receiver
+  file_portal_stop app
+  clipboard_stop
+  if (( was_running )); then
+    printf 'Diarchy Link: stopped\n'
+  else
+    printf 'Diarchy Link: already stopped\n'
+  fi
+}
+
+reconnect() {
+  local pid
+  if pid=$(clipboard_running_pid); then
+    "$KILL_BIN" -USR1 "$pid" >/dev/null 2>&1 || true
+  fi
+  if pid=$(file_portal_running_pid receiver); then
+    "$KILL_BIN" -USR1 "$pid" >/dev/null 2>&1 || true
+  fi
+}
+
+[[ $# == 1 ]] || fail "$USAGE"
+case $1 in
+  on) run_locked turn_on ;;
+  off) run_locked turn_off ;;
+  status) status ;;
+  reconnect) reconnect ;;
+  *) fail "$USAGE" ;;
+esac

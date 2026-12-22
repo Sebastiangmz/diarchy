@@ -228,6 +228,8 @@ class FilePortalReceiverTests(unittest.TestCase):
             [
                 "/usr/bin/ssh-test",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
                 "BatchMode=yes",
                 "-p",
                 "2222",

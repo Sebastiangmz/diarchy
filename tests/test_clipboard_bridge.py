@@ -1,445 +1,374 @@
 from __future__ import annotations
 
-import hashlib
-import importlib.util
-import io
-import json
+import base64
 import os
 import signal
-import subprocess
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
-import threading
 import unittest
 from pathlib import Path
+
+from tests.clipboard_fakes import PNG_SIGNATURE, WAIT, WaylandSession, alive, frame, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "client" / "diarchy-clipboard-bridge"
 REMOTE = ROOT / "host" / "diarchy-clipboard-remote"
+IDENTITY = "diarchy-clipboard-bridge-runtime-v1"
 
 
-def load_script(path: Path) -> types.ModuleType:
-    source = path.read_text()
-    marker = "# PYTHON_MODULE_START\n"
-    if marker in source:
-        source = source.split(marker, 1)[1]
-    module = types.ModuleType(path.name.replace("-", "_"))
-    module.__file__ = str(path)
-    exec(compile(source, str(path), "exec"), module.__dict__)
+def load_bridge() -> types.ModuleType:
+    source = CLIENT.read_text().split("# PYTHON_MODULE_START\n", 1)[1]
+    module = types.ModuleType("diarchy_clipboard_bridge")
+    exec(compile(source, str(CLIENT), "exec"), module.__dict__)
     return module
 
 
-def run_pump(script: Path, env: dict[str, str], stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        [str(script), "--poll-ms", "1"],
-        input=stdin,
-        env=os.environ | env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+# Stands for the pasteboard helper: it records the frames it gets and writes the files dropped in `emit-*`.
+FAKE_HELPER = """\
+import base64, os, sys, threading, time
+from pathlib import Path
+
+root = Path(os.environ["FAKE_HELPER_DIR"])
 
 
-class FakeProcess:
-    def __init__(
-        self,
-        pid: int = 1234,
-        args: tuple[str, ...] = ("wl-copy", "--foreground", "--type", "text/plain"),
-        events: list[str] | None = None,
-        name: str = "child",
-    ) -> None:
-        self.pid = pid
-        self.args = args
-        self.terminated = False
-        self.waited = False
-        self.killed = False
-        self.stdin = io.BytesIO()
-        self.events = events
-        self.name = name
-
-    def poll(self) -> None:
-        return None
-
-    def terminate(self) -> None:
-        self.terminated = True
-        if self.events is not None:
-            self.events.append(f"terminate:{self.name}")
-
-    def kill(self) -> None:
-        self.killed = True
-        if self.events is not None:
-            self.events.append(f"kill:{self.name}")
-
-    def wait(self, timeout: float | None = None) -> int:
-        self.waited = True
-        if self.events is not None:
-            self.events.append(f"wait:{self.name}:{timeout}")
-        return 0
+def receive():
+    stream = sys.stdin.buffer
+    while header := stream.readline():
+        _, mime, _, length = header.decode().split()
+        payload = stream.read(int(length))
+        with open(root / "received", "a") as log:
+            log.write(mime + " " + base64.b64encode(payload).decode() + "\\n")
+    os._exit(0)
 
 
-class ClipboardBridgeTests(unittest.TestCase):
+threading.Thread(target=receive, daemon=True).start()
+(root / "helper.pid").write_text(str(os.getpid()))
+while True:
+    for path in sorted(root.glob("emit-*")):
+        data = memoryview(path.read_bytes())
+        path.unlink()
+        while data:
+            data = data[os.write(1, data):]
+    time.sleep(0.01)
+"""
+
+# Stands for `ssh`: the mode file says what the host does. The host end is its own process, as behind sshd: killing
+# ssh only closes its pipes.
+FAKE_SSH = """\
+#!/bin/bash
+printf '%s\\n' "$*" >>"$FAKE_SSH_LOG"
+case $(cat "$FAKE_SSH_MODE") in
+  up) "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 <&0; exit $? ;;
+  noisy) echo 'Last login: today'; "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 <&0; exit $? ;;
+  old) echo 'error: unrecognized arguments: --protocol 2' >&2; exit 2 ;;
+  stuck) exec "$FAKE_PYTHON" "$FAKE_STUCK" ;;
+  *) exit 255 ;;
+esac
+"""
+
+# A host that sends a text when asked and never reads what the Mac sends: a very slow route.
+FAKE_STUCK = """\
+import hashlib, os, time
+from pathlib import Path
+
+root = Path(os.environ["FAKE_HELPER_DIR"])
+os.write(1, b"HELLO 2\\n")
+(root / "stuck.pid").write_text(str(os.getpid()))
+while True:
+    send = root / "stuck-send"
+    if send.exists():
+        payload = send.read_bytes()
+        send.unlink()
+        os.write(1, f"CLIP2 text/plain {hashlib.sha256(payload).hexdigest()} {len(payload)}\\n".encode() + payload)
+    time.sleep(0.01)
+"""
+
+
+class BridgeCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.client = load_script(CLIENT)
-        self.remote = load_script(REMOTE)
-        self.client.local_clipboard_is_sensitive = lambda env=None, timeout=2.0: False
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.tmpdir = Path(self.temp.name)
-        self.runtime_dir = self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}"
-        self.bin_dir = self.tmpdir / "bin"
-        self.bin_dir.mkdir()
-        self.diarchy_config = self.tmpdir / "diarchy.conf"
-        self.diarchy_config.write_text(
+        self.session = WaylandSession()
+        self.addCleanup(self.session.close)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.emitted = 0
+        self.mode = self.root / "ssh.mode"
+        self.ssh_log = self.root / "ssh.log"
+        self.debug_log = self.root / "debug.log"
+        self.runtime_dir = self.root / f"diarchy-clipboard-bridge-{os.getuid()}"
+        self.reachable = self.root / "reachable"
+        self.reachable.touch()
+        config = self.root / "diarchy.conf"
+        config.write_text(
             "# Managed by Diarchy\n"
             "DIARCHY_SSH_USER=labuser\n"
             "DIARCHY_LAN_HOST=192.0.2.10\n"
             "DIARCHY_TAILSCALE_HOST=100.64.0.10\n"
             "DIARCHY_HOST_KEY_ALIAS=diarchy-test-host\n"
         )
-        self.runtime_env = {
-            "TMPDIR": str(self.tmpdir),
-            "PATH": str(self.bin_dir) + os.pathsep + os.environ.get("PATH", ""),
-            "DIARCHY_CLIPBOARD_RUNTIME_ONCE": "1",
-            "DIARCHY_CONFIG": str(self.diarchy_config),
+        helper = self.tool("helper", f"#!{sys.executable}\n{FAKE_HELPER}")
+        (self.root / "stuck.py").write_text(FAKE_STUCK)
+        self.env = self.session.env | {
+            "TMPDIR": str(self.root),
+            "DIARCHY_CONFIG": str(config),
+            "DIARCHY_CLIPBOARD_ROUTE_SH": str(CLIENT.parent / "diarchy-route.sh"),
+            "DIARCHY_CLIPBOARD_DEBUG_LOG": str(self.debug_log),
+            "PASTEBOARD_BIN": str(helper),
+            "SSH_BIN": str(self.tool("ssh", FAKE_SSH)),
+            "PING_BIN": str(self.tool("ping", "#!/bin/sh\nprintf '0%% packet loss\\ntime=1.0 ms\\n'\n")),
+            "ROUTE_BIN": str(self.tool("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
+            "CONNECT_BIN": str(self.tool("nc", '#!/bin/sh\ntest -e "$FAKE_REACHABLE"\n')),
+            "FAKE_REACHABLE": str(self.reachable),
+            "FAKE_HELPER_DIR": str(self.root),
+            "FAKE_SSH_LOG": str(self.ssh_log),
+            "FAKE_SSH_MODE": str(self.mode),
+            "FAKE_PYTHON": sys.executable,
+            "FAKE_REMOTE": str(REMOTE),
+            "FAKE_STUCK": str(self.root / "stuck.py"),
         }
+        self.set_mode("up")
 
-    def write_executable(self, name: str, body: str) -> Path:
-        path = self.bin_dir / name
+    def tool(self, name: str, body: str) -> Path:
+        path = self.root / name
         path.write_text(body)
         path.chmod(0o755)
         return path
 
-    def fake_route_env(self, ssh: Path) -> dict[str, str]:
-        return {
-            "DIARCHY_CLIPBOARD_ROUTE_SH": str(CLIENT.parent / "diarchy-route.sh"),
-            "SSH_BIN": str(ssh),
-            "PING_BIN": str(self.write_executable("ping", "#!/bin/sh\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")),
-            "ROUTE_BIN": str(self.write_executable("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
-            "CONNECT_BIN": str(self.write_executable("nc", "#!/bin/sh\nexit 0\n")),
-        }
+    def set_mode(self, mode: str) -> None:
+        self.mode.write_text(mode)
 
-    def test_frame_boundary_and_hash_round_trip(self) -> None:
-        payload = b"line one\nline two"
-        frame = self.client.encode_frame(payload)
-        self.assertEqual(self.client.decode_frame(io.BytesIO(frame)), payload)
-
-    def test_exact_102400_byte_utf8_boundary_is_accepted(self) -> None:
-        payload = "x".encode() * 102400
-        self.assertEqual(self.client.frame_for_local_change(payload, None), self.client.encode_frame(payload))
-
-    def test_102401_bytes_is_dropped_without_emission(self) -> None:
-        self.assertIsNone(self.client.frame_for_local_change(b"x" * 102401, None))
-
-
-    def test_empty_clipboard_is_not_emitted_as_a_wire_change(self) -> None:
-        self.assertIsNone(self.client.frame_for_local_change(b"", None))
-        self.assertEqual(self.client.local_change_frame_and_digest(b"", None), (None, None))
-        self.assertIsNone(self.remote.frame_for_local_change(b"", None))
-    def test_malformed_and_hash_mismatch_frames_fail_safely(self) -> None:
-        self.assertIsNone(self.client.decode_frame(io.BytesIO(b"NOPE 0\n")))
-        digest = hashlib.sha256(b"actual").hexdigest().encode("ascii")
-        self.assertIsNone(self.client.decode_frame(io.BytesIO(b"CLIP " + digest + b" 5\nwrong")))
-        self.assertIsNone(self.client.decode_frame(io.BytesIO(b"CLIP " + b"0" * 64 + b" 102401\n" + b"x" * 102401)))
-
-    def test_decoder_resynchronizes_after_invalid_header(self) -> None:
-        payload = b"after-invalid-header"
-        stream = io.BytesIO(b"NOPE 0\n" + self.client.encode_frame(payload))
-        diagnostics: list[str] = []
-
-        self.assertEqual(
-            self.client.decode_frame(stream, diagnostics.append, "remote"),
-            payload,
+    def start(self) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen(
+            [str(CLIENT)], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-        self.assertEqual(len(diagnostics), 1)
-        self.assertTrue(diagnostics[0].startswith("dropped:decode direction=remote"))
 
-    def test_decoder_drops_only_hash_mismatch_frame(self) -> None:
-        bad_digest = hashlib.sha256(b"actual").hexdigest().encode("ascii")
-        bad_frame = b"CLIP " + bad_digest + b" 5\nwrong"
-        payload = b"after-hash-mismatch"
-        diagnostics: list[str] = []
+        def stop() -> None:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=WAIT)
 
-        self.assertEqual(
-            self.remote.decode_frame(
-                io.BytesIO(bad_frame + self.remote.encode_frame(payload)),
-                diagnostics.append,
-                "local",
-            ),
-            payload,
-        )
-        self.assertEqual(len(diagnostics), 1)
-        self.assertTrue(diagnostics[0].startswith("dropped:decode direction=local"))
+        self.addCleanup(stop)
+        return process
 
-    def test_empty_incoming_frame_clears_only_nonempty_text(self) -> None:
-        for module in (self.client, self.remote):
-            with self.subTest(module=module.__file__):
-                state = module.ClipboardState()
-                applied: list[bytes] = []
-                diagnostics: list[str] = []
-
-                changed = module.apply_incoming_payload(
-                    b"",
-                    state,
-                    lambda: b"nonempty",
-                    lambda payload: applied.append(payload) or True,
-                    diagnostics.append,
-                    "remote",
-                )
-                unchanged = module.apply_incoming_payload(
-                    b"",
-                    state,
-                    lambda: b"",
-                    lambda payload: applied.append(payload) or True,
-                    diagnostics.append,
-                    "remote",
-                )
-
-                self.assertTrue(changed)
-                self.assertFalse(unchanged)
-                self.assertEqual(applied, [b""])
-                self.assertEqual(
-                    state.last_in_hash,
-                    hashlib.sha256(b"").hexdigest(),
-                )
-                self.assertTrue(
-                    diagnostics[-1].startswith(
-                        "empty-no-change direction=remote bytes=0"
-                    )
-                )
-
-    def test_incoming_echo_matches_last_out_hash_and_is_not_applied(self) -> None:
-        for module in (self.client, self.remote):
-            with self.subTest(module=module.__file__):
-                state = module.ClipboardState()
-                state.last_out_hash = hashlib.sha256(b"echo").hexdigest()
-                applied: list[bytes] = []
-                diagnostics: list[str] = []
-
-                changed = module.apply_incoming_payload(
-                    b"echo",
-                    state,
-                    lambda: b"different",
-                    lambda payload: applied.append(payload) or True,
-                    diagnostics.append,
-                    "remote",
-                )
-
-                self.assertFalse(changed)
-                self.assertEqual(applied, [])
-                self.assertIsNone(state.last_in_hash)
-                self.assertTrue(
-                    diagnostics[0].startswith(
-                        "dropped:echo direction=remote bytes=4"
-                    )
-                )
-
-    def test_invalid_utf8_is_rejected_at_encode_decode_and_local_boundaries(self) -> None:
-        invalid = b"\xff"
-        with self.assertRaises(ValueError):
-            self.client.encode_frame(invalid)
-        digest = hashlib.sha256(invalid).hexdigest().encode("ascii")
-        self.assertIsNone(self.client.decode_frame(io.BytesIO(b"CLIP " + digest + b" 1\n" + invalid)))
-        self.assertIsNone(self.client.frame_for_local_change(invalid, None))
-        self.assertIsNone(self.remote.decode_frame(io.BytesIO(b"CLIP " + digest + b" 1\n" + invalid)))
-
-    def test_fragmented_frame_decodes_after_multiple_body_reads(self) -> None:
-        payload = b"fragmented"
-        frame = self.client.encode_frame(payload)
-
-        class Fragmented(io.BytesIO):
-            def read(self, size: int = -1) -> bytes:
-                return super().read(3 if size > 3 else size)
-
-        self.assertEqual(self.client.decode_frame(Fragmented(frame)), payload)
-        self.assertEqual(self.remote.decode_frame(Fragmented(frame)), payload)
-
-    def test_remote_boundary_and_utf8_rules_match_client(self) -> None:
-        payload = "ü".encode() * 51200
-        self.assertEqual(len(payload), 102400)
-        self.assertEqual(self.remote.decode_frame(io.BytesIO(self.remote.encode_frame(payload))), payload)
-        self.assertIsNone(self.remote.frame_for_local_change(b"x" * 102401, None))
-
-    def test_production_copy_loops_handle_duplex_anti_echo_and_failed_write_recovery(self) -> None:
-        class RemotePipe:
-            def __init__(self, inbound: bytes) -> None:
-                self.stdout = io.BytesIO(inbound)
-                self.stdin = io.BytesIO()
-                self.returncode = None
-
-            def poll(self) -> int | None:
-                return self.returncode
-
-        original_read = self.client.read_local_clipboard_raw
-        original_write = self.client.write_local_clipboard
-        stop = threading.Event()
-        diagnostics: list[str] = []
+    def state(self) -> str:
         try:
-            writes: list[bytes] = []
-            write_results = iter([False, True])
+            return (self.runtime_dir / "state").read_text().strip()
+        except FileNotFoundError:
+            return ""
 
-            def write_clipboard(payload: bytes) -> bool:
-                writes.append(payload)
-                return next(write_results)
+    def wait_state(self, expected: str) -> None:
+        wait_until(lambda: self.state() == expected, f"the state never became {expected}: {self.log_text()}")
 
-            self.client.write_local_clipboard = write_clipboard
-            remote = RemotePipe(self.client.encode_frame(b"remote-one") + self.client.encode_frame(b"remote-two"))
-            state = self.client.ClipboardState()
+    def log_text(self) -> str:
+        return self.debug_log.read_text() if self.debug_log.exists() else ""
 
-            self.client._copy_remote_to_local(remote, stop, state, diagnostics.append)
-            self.assertEqual(writes, [b"remote-one", b"remote-two"])
-            self.assertEqual(state.last_in_hash, hashlib.sha256(b"remote-two").hexdigest())
+    def attempts(self) -> list[str]:
+        return self.ssh_log.read_text().splitlines() if self.ssh_log.exists() else []
 
-            local_reads = iter([b"remote-one", b"local-one", b"local-one", b"remote-two", b"local-two"])
+    def connected(self) -> subprocess.Popen[bytes]:
+        process = self.start()
+        self.wait_state("on")
+        wait_until(self.session.watchers, "the host does not watch its selection")
+        return process
 
-            def read_clipboard() -> bytes | None:
-                payload = next(local_reads, None)
-                if payload is None:
-                    remote.returncode = 0
-                return payload
+    def helper_pid(self) -> int:
+        path = self.root / "helper.pid"
+        return int(wait_until(lambda: path.read_text() if path.exists() else "", "the helper did not start"))
 
-            self.client.read_local_clipboard_raw = read_clipboard
-            self.client._copy_local_to_remote(remote, stop, 1, state, diagnostics.append)
-            outbound = io.BytesIO(remote.stdin.getvalue())
-            self.assertEqual(self.client.decode_frame(outbound), b"remote-one")
-            self.assertEqual(self.client.decode_frame(outbound), b"local-one")
-            self.assertEqual(self.client.decode_frame(outbound), b"local-two")
-            self.assertIsNone(self.client.decode_frame(outbound))
-            self.assertEqual(
-                [message.split()[0] for message in diagnostics],
-                ["applied", "sent", "sent", "dropped:echo", "sent"],
-            )
-        finally:
-            self.client.read_local_clipboard_raw = original_read
-            self.client.write_local_clipboard = original_write
+    def mac_copy(self, mime: str, payload: bytes) -> None:
+        """The pasteboard helper reports a copy made on the Mac."""
+        self.emitted += 1
+        temporary = self.root / "emit.tmp"
+        temporary.write_bytes(frame(mime, payload))
+        os.replace(temporary, self.root / f"emit-{self.emitted:04d}")
 
-    def test_incoming_digest_is_visible_before_clipboard_write_can_be_observed(self) -> None:
-        payload = b"remote-race"
-        state = self.client.ClipboardState()
-        original_write = self.client.write_local_clipboard
+    def mac_received(self) -> list[tuple[str, bytes]]:
+        path = self.root / "received"
+        if not path.exists():
+            return []
+        lines = path.read_text().splitlines()
+        return [(mime, base64.b64decode(data)) for mime, data in (line.split(" ") for line in lines)]
 
-        class RemotePipe:
-            stdout = io.BytesIO(self.client.encode_frame(payload))
+    def host_copies(self) -> list[str]:
+        path = self.session.root / "wl-copy.log"
+        return path.read_text().splitlines() if path.exists() else []
 
-        def write_clipboard(value: bytes) -> bool:
-            self.assertEqual(value, payload)
-            self.assertEqual(state.last_in_hash, hashlib.sha256(payload).hexdigest())
-            return True
-
-        try:
-            self.client.write_local_clipboard = write_clipboard
-            self.client._copy_remote_to_local(RemotePipe(), threading.Event(), state)
-        finally:
-            self.client.write_local_clipboard = original_write
-
-    def test_local_loop_reports_each_distinct_cap_drop_and_sent_frame_once(self) -> None:
-        class RemotePipe:
-            def __init__(self) -> None:
-                self.stdin = io.BytesIO()
-                self.returncode = None
-
-            def poll(self) -> int | None:
-                return self.returncode
-
-        remote = RemotePipe()
-        reads = iter([b"x" * 102401, b"x" * 102401, b"same", b"same", None])
-        diagnostics: list[str] = []
-        original_read = self.client.read_local_clipboard_raw
-
-        def read_clipboard() -> bytes | None:
-            payload = next(reads)
-            if payload is None:
-                remote.returncode = 0
-            return payload
-
-        try:
-            self.client.read_local_clipboard_raw = read_clipboard
-            self.client._copy_local_to_remote(remote, threading.Event(), 1, self.client.ClipboardState(), diagnostics.append)
-        finally:
-            self.client.read_local_clipboard_raw = original_read
-
-        self.assertEqual([message.split()[0] for message in diagnostics], ["dropped:cap", "sent"])
-        self.assertEqual(self.client.decode_frame(io.BytesIO(remote.stdin.getvalue())), b"same")
-
-    def write_pasteboard_types(self, types: list[str], exit_code: int = 0) -> dict[str, str]:
-        listing = "\\n".join(types)
-        self.write_executable(
-            "osascript",
-            f"#!/bin/sh\nprintf '{listing}\\n'\nexit {exit_code}\n",
+    def wait_host_text(self, text: bytes) -> None:
+        wait_until(
+            lambda: self.session.selection().get("text/plain") == text,
+            f"{text!r} did not reach the host: {self.log_text()}",
         )
-        return os.environ | {"PATH": str(self.bin_dir) + os.pathsep + os.environ.get("PATH", "")}
 
-    def test_sec05_concealed_transient_and_auto_generated_types_are_sensitive(self) -> None:
-        real = load_script(CLIENT)
-        for sensitive in (
-            "org.nspasteboard.ConcealedType",
-            "org.nspasteboard.TransientType",
-            "org.nspasteboard.AutoGeneratedType",
-        ):
-            with self.subTest(sensitive=sensitive):
-                env = self.write_pasteboard_types(["public.utf8-plain-text", sensitive])
-                self.assertTrue(real.local_clipboard_is_sensitive(env=env))
-        env = self.write_pasteboard_types(["public.utf8-plain-text", "public.html"])
-        self.assertFalse(real.local_clipboard_is_sensitive(env=env))
 
-    def test_sec05_unreadable_pasteboard_types_fail_closed(self) -> None:
-        real = load_script(CLIENT)
-        env = self.write_pasteboard_types(["public.utf8-plain-text"], exit_code=1)
-        self.assertTrue(real.local_clipboard_is_sensitive(env=env))
+class RelayTests(BridgeCase):
+    def test_copies_cross_in_both_directions(self) -> None:
+        self.connected()
+        png = PNG_SIGNATURE + bytes(range(200))
+        self.mac_copy("text/plain", b"from the Mac")
+        self.wait_host_text(b"from the Mac")
+        self.session.copy_text(b"from the host")
+        wait_until(lambda: self.mac_received() == [("text/plain", b"from the host")], "the Mac did not get the text")
+        self.mac_copy("image/png", png)
+        wait_until(lambda: self.session.selection() == {"image/png": png}, "the host did not get the image")
+        self.session.copy({"image/png": png + b"host"})
+        wait_until(lambda: self.mac_received()[-1] == ("image/png", png + b"host"), "the Mac did not get the image")
 
-    def test_sec05_concealed_item_produces_no_frame(self) -> None:
-        real = load_script(CLIENT)
-        env = self.write_pasteboard_types(["public.utf8-plain-text", "org.nspasteboard.ConcealedType"])
-        checker = real.local_clipboard_is_sensitive
-        real.local_clipboard_is_sensitive = lambda: checker(env=env)
+    def test_what_arrived_from_the_host_is_not_sent_back(self) -> None:
+        self.connected()
+        self.session.copy_text(b"from the host")
+        wait_until(lambda: self.mac_received(), "the Mac did not get the text")
+        self.mac_copy("text/plain", b"from the host")  # a clipboard manager writes it again
+        self.mac_copy("text/plain", b"a real copy")
+        self.wait_host_text(b"a real copy")
+        self.assertEqual(len(self.host_copies()), 1, self.host_copies())
 
-        class RemotePipe:
-            def __init__(self) -> None:
-                self.stdin = io.BytesIO()
-                self.returncode = None
+    def test_output_before_the_greeting_does_not_break_the_connection(self) -> None:
+        self.set_mode("noisy")
+        self.connected()
+        self.mac_copy("text/plain", b"hello")
+        self.wait_host_text(b"hello")
 
-            def poll(self) -> int | None:
-                return self.returncode
+    def test_logs_hold_sizes_and_never_content_or_digests(self) -> None:
+        self.connected()
+        self.mac_copy("text/plain", b"short-secret")
+        self.wait_host_text(b"short-secret")
+        wait_until(lambda: "bytes=12" in self.log_text(), "nothing was logged")
+        self.assertNotIn("short-secret", self.log_text())
+        self.assertNotIn(frame("text/plain", b"short-secret").split()[2].decode()[:8], self.log_text())
+        self.assertEqual(stat.S_IMODE(self.debug_log.stat().st_mode), 0o600)
 
-        remote = RemotePipe()
-        reads = iter([b"hunter2-password", None])
-        diagnostics: list[str] = []
 
-        def read_clipboard() -> bytes | None:
-            payload = next(reads)
-            if payload is None:
-                remote.returncode = 0
-            return payload
+class ConnectionTests(BridgeCase):
+    def test_ssh_is_strict_and_notices_a_dead_connection_in_15_seconds(self) -> None:
+        self.connected()
+        argv = self.attempts()[0]
+        for option in ("StrictHostKeyChecking=yes", "BatchMode=yes", "HostName=192.0.2.10", "User=labuser"):
+            self.assertIn(option, argv)
+        self.assertEqual(argv.split("ServerAliveInterval=")[1].split()[0], "5")
+        self.assertEqual(argv.split("ServerAliveCountMax=")[1].split()[0], "3")
+        self.assertTrue(argv.endswith("$HOME/.local/bin/diarchy-clipboard-remote --protocol 2"), argv)
 
-        real.read_local_clipboard_raw = read_clipboard
-        real._copy_local_to_remote(remote, threading.Event(), 1, real.ClipboardState(), diagnostics.append)
-        self.assertEqual(remote.stdin.getvalue(), b"")
-        self.assertEqual([message.split()[0] for message in diagnostics], ["dropped:sensitive"])
-        self.assertNotIn("hunter2", " ".join(diagnostics))
+    def test_an_unreachable_host_is_connecting_until_it_is_back(self) -> None:
+        self.reachable.unlink()
+        process = self.start()
+        self.wait_state("connecting")
+        time.sleep(1.5)
+        self.assertIsNone(process.poll())
+        self.assertEqual((self.state(), self.attempts()), ("connecting", []))
+        self.reachable.touch()
+        self.wait_state("on")
 
-    def test_sec27_local_clipboard_read_is_capped_at_max_bytes_plus_one(self) -> None:
-        real = load_script(CLIENT)
-        self.write_executable(
-            "pbpaste",
-            "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'x' * 10_000_000)\n",
-        )
-        env = os.environ | {"PATH": str(self.bin_dir) + os.pathsep + os.environ.get("PATH", "")}
-        payload = real.read_local_clipboard_raw(env=env)
-        self.assertIsNotNone(payload)
-        self.assertEqual(len(payload), real.MAX_BYTES + 1)
-        self.assertIsNone(real.read_local_clipboard(env=env))
+    def test_a_host_of_the_first_protocol_is_outdated_until_it_is_updated(self) -> None:
+        self.set_mode("old")
+        self.start()
+        self.wait_state("outdated")
+        wait_until(lambda: len(self.attempts()) >= 2, "it stopped trying")
+        self.assertEqual(self.state(), "outdated")
+        self.set_mode("up")
+        self.wait_state("on")
 
-    def test_sec27_diagnostics_carry_no_payload_digest(self) -> None:
-        payload = b"short-secret"
-        digest = hashlib.sha256(payload).hexdigest()
-        for decision in ("sent", "applied", "dropped:echo", "dropped:cap"):
-            message = self.client.diagnostic_message(decision, "local", payload)
-            self.assertNotIn("sha256", message)
-            self.assertNotIn(digest[:8], message)
-        self.assertEqual(self.client.diagnostic_message("sent", "local", payload), "sent direction=local bytes=12")
+    def test_reconnect_signal_drops_the_connection_and_starts_one_at_once(self) -> None:
+        process = self.connected()
+        process.send_signal(signal.SIGUSR1)
+        wait_until(lambda: len(self.attempts()) == 2, "no new connection")
+        self.wait_state("on")
+        self.assertIsNone(process.poll())
+
+    def test_reconnect_signal_forgets_the_backoff(self) -> None:
+        self.set_mode("down")
+        process = self.start()
+        wait_until(lambda: len(self.attempts()) == 3, "no retries")  # the next one is 4 s away
+        started = time.monotonic()
+        process.send_signal(signal.SIGUSR1)
+        wait_until(lambda: len(self.attempts()) == 4, "no attempt after the signal")
+        self.assertLess(time.monotonic() - started, 3.5)
+        wait_until(lambda: len(self.attempts()) == 5, "no retry after the signal")
+        self.assertLess(time.monotonic() - started, 9)  # the pause is 1 s again, not 8 s
+
+    def test_after_a_reconnect_nothing_is_sent_until_something_is_copied(self) -> None:
+        process = self.connected()
+        self.mac_copy("text/plain", b"before")
+        self.wait_host_text(b"before")
+        self.set_mode("down")
+        process.send_signal(signal.SIGUSR1)
+        self.wait_state("connecting")
+        self.mac_copy("text/plain", b"copied while away")
+        wait_until(lambda: "dropped:offline" in self.log_text(), "the copy was not seen")
+        self.session.copy_text(b"newer on the host")
+        self.set_mode("up")
+        process.send_signal(signal.SIGUSR1)
+        self.wait_state("on")
+        wait_until(lambda: len(self.session.watchers()) == 2, "the host does not watch again")
+        self.mac_copy("image/png", PNG_SIGNATURE + b"marker")
+        wait_until(lambda: "image/png" in self.session.selection(), "the marker did not arrive")
+        self.assertEqual([line.split()[1] for line in self.host_copies()], ["text/plain", "image/png"])
+        self.assertEqual(self.mac_received(), [])
+
+    def test_a_big_image_on_a_slow_route_blocks_neither_incoming_text_nor_the_signals(self) -> None:
+        self.set_mode("stuck")
+        process = self.start()
+        self.wait_state("on")
+        self.mac_copy("image/png", PNG_SIGNATURE + b"\0" * (20 * 1024 * 1024 - 8))
+        wait_until(lambda: not list(self.root.glob("emit-*")), "the helper did not write the image")
+        (self.root / "stuck-send").write_bytes(b"from the host")
+        wait_until(lambda: self.mac_received() == [("text/plain", b"from the host")], "incoming text was blocked")
+        process.send_signal(signal.SIGUSR1)
+        wait_until(lambda: len(self.attempts()) == 2, "the reconnect was blocked")
+        self.wait_state("on")
+        self.mac_copy("image/png", PNG_SIGNATURE + b"\0" * (1024 * 1024))
+        process.terminate()
+        self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_a_helper_that_dies_is_restarted_and_the_link_is_not_on_meanwhile(self) -> None:
+        self.connected()
+        first = self.helper_pid()
+        (self.root / "helper.pid").unlink()
+        os.kill(first, signal.SIGKILL)
+        self.wait_state("crashed")
+        second = self.helper_pid()
+        self.assertNotEqual(first, second)
+        self.wait_state("on")
+        self.mac_copy("text/plain", b"after the restart")
+        self.wait_host_text(b"after the restart")
+
+    def test_stopping_the_bridge_ends_the_connection_and_removes_its_metadata(self) -> None:
+        process = self.connected()
+        helper = self.helper_pid()
+        watcher = int(self.session.watchers()[0].name.split("-")[1])
+        self.assertEqual((self.runtime_dir / "pid").read_text(), f"{process.pid}\n{IDENTITY}\n")
+        process.terminate()
+        self.assertEqual(process.wait(timeout=WAIT), 0)
+        self.assertFalse(self.runtime_dir.exists())
+        wait_until(lambda: not alive(helper) and not alive(watcher), "a child outlived the bridge")
+
+
+class BackoffTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.backoff = load_bridge().Backoff()
+
+    def test_the_pause_doubles_up_to_30_seconds(self) -> None:
+        self.assertEqual([self.backoff.next(0.1) for _ in range(7)], [1, 2, 4, 8, 16, 30, 30])
+
+    def test_a_long_healthy_session_and_a_reset_start_over(self) -> None:
+        self.assertEqual([self.backoff.next(life) for life in (0.1, 0.1, 120, 0.1)], [1, 2, 1, 2])
+        self.backoff.reset()
+        self.assertEqual(self.backoff.next(0.1), 1)
+
+
+class RuntimeMetadataTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = load_bridge()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmpdir = Path(temporary.name)
+        self.runtime_dir = self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}"
+        self.runtime_env = {"TMPDIR": str(self.tmpdir)}
 
     def test_sec33_runtime_paths_fall_back_to_user_cache_not_tmp(self) -> None:
         home = self.tmpdir / "home"
@@ -454,13 +383,12 @@ class ClipboardBridgeTests(unittest.TestCase):
             self.client.release_runtime(runtime)
 
     def test_sec33_runtime_dir_owned_by_another_user_or_symlink_is_rejected(self) -> None:
-        env = {"TMPDIR": str(self.tmpdir)}
         self.runtime_dir.mkdir(mode=0o700)
         original = self.client._current_uid
         try:
             self.client._current_uid = lambda: os.getuid() + 1
             with self.assertRaises(RuntimeError):
-                self.client.acquire_runtime(env)
+                self.client.acquire_runtime(self.runtime_env)
         finally:
             self.client._current_uid = original
         self.runtime_dir.rmdir()
@@ -468,316 +396,93 @@ class ClipboardBridgeTests(unittest.TestCase):
         target.mkdir()
         self.runtime_dir.symlink_to(target)
         with self.assertRaises(RuntimeError):
-            self.client.acquire_runtime(env)
-
-    def test_incoming_hash_is_not_echoed_back(self) -> None:
-        digest = hashlib.sha256(b"same").hexdigest()
-        self.assertFalse(self.client.should_emit(digest, digest))
-
-    def test_local_change_frame_records_digest_for_anti_echo(self) -> None:
-        frame, digest = self.client.local_change_frame_and_digest(b"new", None)
-        self.assertEqual(frame, self.client.encode_frame(b"new"))
-        self.assertEqual(digest, hashlib.sha256(b"new").hexdigest())
-        self.assertEqual(self.client.local_change_frame_and_digest(b"new", digest), (None, digest))
-
-    def test_binary_pipe_clipboard_commands_preserve_newlines(self) -> None:
-        pbpaste = self.write_executable(
-            "pbpaste",
-            "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'a\\nb')\n",
-        )
-        captured = self.bin_dir / "pbcopy.out"
-        self.write_executable(
-            "pbcopy",
-            "#!/usr/bin/env python3\nimport os, sys\nopen(os.environ['PBCOPY_CAPTURE'], 'wb').write(sys.stdin.buffer.read())\n",
-        )
-        env = os.environ | {
-            "PATH": str(self.bin_dir) + os.pathsep + os.environ.get("PATH", ""),
-            "PBCOPY_CAPTURE": str(captured),
-        }
-        self.assertEqual(self.client.read_local_clipboard(env=env), b"a\nb")
-        self.client.write_local_clipboard(b"c\nd", env=env)
-        self.assertEqual(captured.read_bytes(), b"c\nd")
-        self.assertEqual(self.client.local_clipboard_command(env), [str(pbpaste), "-Prefer", "txt"])
-
-    def test_clipboard_command_timeouts_are_metadata_only_and_recoverable(self) -> None:
-        self.write_executable("pbpaste", "#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n")
-        self.write_executable("pbcopy", "#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n")
-        self.write_executable("wl-paste", "#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n")
-        env = os.environ | {"PATH": str(self.bin_dir) + os.pathsep + os.environ.get("PATH", "")}
-        self.assertIsNone(self.client.read_local_clipboard(env=env, timeout=0.01))
-        self.assertFalse(self.client.write_local_clipboard(b"private", env=env, timeout=0.01))
-        self.assertIsNone(self.remote.read_host_clipboard(env=env, timeout=0.01))
-
-    def test_remote_discovers_active_wayland_socket_when_ssh_omits_display(self) -> None:
-        instances = json.dumps(
-            [
-                {"pid": 12, "instance": "old", "wl_socket": "wayland-0", "time": 1},
-                {"pid": 34, "instance": "current", "wl_socket": "wayland-1", "time": 2},
-            ]
-        ).encode()
-        calls: list[list[str]] = []
-
-        def check_output(argv: list[str], **kwargs: object) -> bytes:
-            calls.append(argv)
-            return instances
-
-        env = self.remote.discover_wayland_environment(
-            {"PATH": os.environ.get("PATH", ""), "XDG_RUNTIME_DIR": "/run/user/1000"},
-            check_output=check_output,
-        )
-
-        self.assertEqual(calls, [["hyprctl", "instances", "-j"]])
-        self.assertEqual(env["XDG_RUNTIME_DIR"], "/run/user/1000")
-        self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-1")
-
-    def test_debug_diagnostics_are_bounded_and_private(self) -> None:
-        debug_log = Path(self.temp.name) / "clipboard-debug.log"
-        original_value = os.environ.get("DIARCHY_CLIPBOARD_DEBUG_LOG")
-        original_stderr = sys.stderr
-        os.environ["DIARCHY_CLIPBOARD_DEBUG_LOG"] = str(debug_log)
-        sys.stderr = io.StringIO()
-        try:
-            for index in range(2500):
-                self.client.emit_diagnostic(
-                    f"sent direction=local bytes={index}"
-                )
-        finally:
-            sys.stderr = original_stderr
-            if original_value is None:
-                os.environ.pop("DIARCHY_CLIPBOARD_DEBUG_LOG", None)
-            else:
-                os.environ["DIARCHY_CLIPBOARD_DEBUG_LOG"] = original_value
-        self.assertLessEqual(debug_log.stat().st_size, 65536)
-        self.assertEqual(stat.S_IMODE(debug_log.stat().st_mode), 0o600)
-        contents = debug_log.read_text()
-        self.assertIn("bytes=2499", contents)
-        self.assertNotIn("clipboard payload", contents)
-
-    def test_bridge_uses_route_selector_and_ssh_alias_without_leaking_payload_metadata(self) -> None:
-        client_dir = CLIENT.parent
-        ssh_log = Path(self.temp.name) / "ssh.json"
-        self.write_executable(
-            "ssh",
-            "#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ['SSH_LOG'], 'w').write(json.dumps(sys.argv[1:]))\n",
-        )
-        route = client_dir / "diarchy-route.sh"
-        result = subprocess.run(
-            [str(CLIENT), "--route", "lan", "--poll-ms", "1"],
-            input=b"",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=os.environ
-            | self.runtime_env
-            | {
-                "DIARCHY_CLIPBOARD_RUNTIME_ONCE": "1",
-                "DIARCHY_CLIPBOARD_ROUTE_SH": str(route),
-                "DIARCHY_SSH_ALIAS": "user-private-alias",
-                "SSH_BIN": str(self.bin_dir / "ssh"),
-                "PING_BIN": str(self.write_executable("ping", "#!/bin/sh\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")),
-                "ROUTE_BIN": str(self.write_executable("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
-                "CONNECT_BIN": str(self.write_executable("nc", "#!/bin/sh\nexit 0\n")),
-                "SSH_LOG": str(ssh_log),
-            },
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        argv = json.loads(ssh_log.read_text())
-        self.assertIn("ControlMaster=no", argv)
-        self.assertIn("ControlPath=none", argv)
-        self.assertIn("PermitLocalCommand=no", argv)
-        self.assertIn("ClearAllForwardings=yes", argv)
-        self.assertIn("StrictHostKeyChecking=yes", argv)
-        self.assertTrue(any(item.startswith("UserKnownHostsFile=") for item in argv), argv)
-        self.assertIn("user-private-alias", argv)
-        self.assertIn("HostName=192.0.2.10", argv)
-        self.assertIn("User=labuser", argv)
-        self.assertEqual(argv[-1], "$HOME/.local/bin/diarchy-clipboard-remote --poll-ms 1")
-        stderr = result.stderr.decode()
-        self.assertNotIn("user-private-alias", stderr)
-        self.assertNotIn("sha256", stderr.lower())
-        self.assertNotIn("102400", stderr)
-
-    def test_ssh_refusal_emits_one_metadata_only_diagnostic(self) -> None:
-        ssh = self.write_executable(
-            "ssh-refused",
-            "#!/bin/sh\nprintf 'private ssh detail\\n' >&2\nexit 42\n",
-        )
-        result = subprocess.run(
-            [str(CLIENT), "--route", "lan", "--poll-ms", "1"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=os.environ
-            | self.runtime_env
-            | {
-                "DIARCHY_CLIPBOARD_RUNTIME_ONCE": "1",
-                "DIARCHY_CLIPBOARD_ROUTE_SH": str(CLIENT.parent / "diarchy-route.sh"),
-                "SSH_BIN": str(ssh),
-                "PING_BIN": str(self.write_executable("ping-refused", "#!/bin/sh\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")),
-                "ROUTE_BIN": str(self.write_executable("route-refused", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
-                "CONNECT_BIN": str(self.write_executable("nc-refused", "#!/bin/sh\nexit 0\n")),
-            },
-            check=False,
-        )
-        stderr = result.stderr.decode()
-        self.assertEqual(result.returncode, 42, stderr)
-        self.assertEqual(stderr.count("dropped:ssh-refused"), 1)
-        self.assertRegex(
-            stderr,
-            r"dropped:ssh-refused direction=remote bytes=0\n",
-        )
-        self.assertNotIn("private ssh detail", stderr)
+            self.client.acquire_runtime(self.runtime_env)
 
     def test_live_owner_is_rejected_and_stale_metadata_is_replaced_identity_safely(self) -> None:
-        directory = self.runtime_dir
-        directory.mkdir()
-        pid_file = directory / "pid"
-        pid_file.write_text("777\ndiarchy-clipboard-bridge-runtime-v1\n")
-
+        self.runtime_dir.mkdir()
+        pid_file = self.runtime_dir / "pid"
+        pid_file.write_text(f"777\n{IDENTITY}\n")
         with self.assertRaisesRegex(RuntimeError, "already running"):
-            self.client.acquire_runtime(
-                env=self.runtime_env,
-                command_identity=lambda pid: "diarchy-clipboard-bridge-runtime-v1",
-            )
-        self.assertEqual(pid_file.read_text(), "777\ndiarchy-clipboard-bridge-runtime-v1\n")
-
-        pid_file.write_text("888\ndiarchy-clipboard-bridge-runtime-v1\n")
-        acquired = self.client.acquire_runtime(
-            env=self.runtime_env,
-            command_identity=lambda pid: "ssh host",
-        )
-        self.assertEqual(Path(acquired), directory)
-        self.assertEqual(
-            pid_file.read_text(),
-            f"{os.getpid()}\ndiarchy-clipboard-bridge-runtime-v1\n",
-        )
+            self.client.acquire_runtime(env=self.runtime_env, command_identity=lambda pid: IDENTITY)
+        self.assertEqual(pid_file.read_text(), f"777\n{IDENTITY}\n")
+        pid_file.write_text(f"888\n{IDENTITY}\n")
+        acquired = self.client.acquire_runtime(env=self.runtime_env, command_identity=lambda pid: "ssh host")
+        self.assertEqual(Path(acquired), self.runtime_dir)
+        self.assertEqual(pid_file.read_text(), f"{os.getpid()}\n{IDENTITY}\n")
         self.client.release_runtime(acquired)
 
     def test_runtime_lock_blocks_contender_during_pid_write_window(self) -> None:
-        entered_write_window = threading.Event()
-        release_write_window = threading.Event()
+        entered = threading.Event()
+        release = threading.Event()
         results: list[str] = []
 
         def first_owner() -> None:
             runtime = self.client.acquire_runtime(
-                env=self.runtime_env,
-                before_pid_write=lambda: (entered_write_window.set(), release_write_window.wait(5)),
+                env=self.runtime_env, before_pid_write=lambda: (entered.set(), release.wait(WAIT))
             )
             results.append("first-acquired")
             self.client.release_runtime(runtime)
 
         thread = threading.Thread(target=first_owner)
         thread.start()
-        self.addCleanup(thread.join, 5)
-        self.assertTrue(entered_write_window.wait(5))
+        self.addCleanup(thread.join, WAIT)
+        self.assertTrue(entered.wait(WAIT))
         with self.assertRaises(RuntimeError):
             self.client.acquire_runtime(env=self.runtime_env)
-        release_write_window.set()
-        thread.join(5)
+        release.set()
+        thread.join(WAIT)
         self.assertEqual(results, ["first-acquired"])
 
     def test_runtime_release_keeps_contender_on_same_stable_lock_inode(self) -> None:
         original_close = self.client.os.close
-        contender_runtime = None
-        second_runtime = None
-        runtime_existed_when_contender_started = None
-
-        owner_runtime = self.client.acquire_runtime(env=self.runtime_env)
-        lock_path = getattr(owner_runtime, "lock_path", self.runtime_dir / "lock")
-        owner_inode = lock_path.stat().st_ino
-        owner_fd = owner_runtime.lock_fd
+        contender = None
+        second = None
+        existed_when_contender_started = None
+        owner = self.client.acquire_runtime(env=self.runtime_env)
+        lock_path = owner.lock_path
+        inode = lock_path.stat().st_ino
+        owner_fd = owner.lock_fd
 
         def close_and_acquire_contender(fd: int) -> None:
-            nonlocal contender_runtime, runtime_existed_when_contender_started
+            nonlocal contender, existed_when_contender_started
             original_close(fd)
             if fd == owner_fd:
-                runtime_existed_when_contender_started = self.runtime_dir.exists()
-                contender_runtime = self.client.acquire_runtime(env=self.runtime_env)
+                existed_when_contender_started = self.runtime_dir.exists()
+                contender = self.client.acquire_runtime(env=self.runtime_env)
 
         self.client.os.close = close_and_acquire_contender
         try:
-            self.client.release_runtime(owner_runtime)
-            self.assertFalse(runtime_existed_when_contender_started)
-            self.assertIsNotNone(contender_runtime)
-            self.assertEqual(lock_path.stat().st_ino, owner_inode)
+            self.client.release_runtime(owner)
+            self.assertFalse(existed_when_contender_started)
+            self.assertIsNotNone(contender)
+            self.assertEqual(lock_path.stat().st_ino, inode)
             with self.assertRaises(RuntimeError):
-                second_runtime = self.client.acquire_runtime(env=self.runtime_env)
+                second = self.client.acquire_runtime(env=self.runtime_env)
         finally:
             self.client.os.close = original_close
-            if second_runtime is not None:
-                self.client.release_runtime(second_runtime)
-            if contender_runtime is not None:
-                self.client.release_runtime(contender_runtime)
+            if second is not None:
+                self.client.release_runtime(second)
+            if contender is not None:
+                self.client.release_runtime(contender)
 
-    def test_remote_replaces_and_reaps_foreground_wl_copy(self) -> None:
-        first, second = FakeProcess(), FakeProcess()
-        owner = self.remote.replace_owner(first, second)
-        self.assertTrue(first.terminated and first.waited)
-        self.assertIs(owner, second)
-
-    def test_remote_does_not_reap_unowned_or_wrong_command_child(self) -> None:
-        wrong = FakeProcess(args=("sleep", "100"))
-        self.assertIs(self.remote.replace_owner(wrong, None), None)
-        self.assertFalse(wrong.terminated)
-        self.assertFalse(wrong.waited)
-    def test_remote_run_remote_reaps_in_flight_spawn_on_sigterm(self) -> None:
-        events: list[str] = []
-        child = FakeProcess(pid=12, events=events, name="current")
-        original_stdin, original_stdout = sys.stdin, sys.stdout
-        original_start = self.remote.start_wl_copy
-        try:
-            sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(self.remote.encode_frame(b"payload")))
-            sys.stdout = types.SimpleNamespace(buffer=io.BytesIO())
-
-            def delayed_start(payload: bytes, popen=subprocess.Popen) -> FakeProcess:
-                events.append("spawn:start")
-                time.sleep(0.2)
-                events.append("spawn:return")
-                return child
-
-            def terminate_soon() -> None:
-                deadline = time.time() + 5
-                while time.time() < deadline and "spawn:start" not in events:
-                    time.sleep(0.01)
-                os.kill(os.getpid(), signal.SIGTERM)
-
-            self.remote.start_wl_copy = delayed_start
-            killer = threading.Thread(target=terminate_soon)
-            killer.start()
-            with self.assertRaises(SystemExit):
-                self.remote.run_remote(1)
-            killer.join(5)
-            self.assertEqual(events, ["spawn:start", "spawn:return", "terminate:current", "wait:current:2.0"])
-        finally:
-            self.remote.start_wl_copy = original_start
-            sys.stdin, sys.stdout = original_stdin, original_stdout
-
-    def test_bridge_singleton_pid_directory_is_cleaned_on_sigterm(self) -> None:
-        sleep = self.write_executable("ssh", "#!/bin/sh\nsleep 30\n")
-        proc = subprocess.Popen(
-            [str(CLIENT), "--poll-ms", "1"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=os.environ
-            | self.runtime_env
-            | {
-                "DIARCHY_CLIPBOARD_ROUTE_SH": str(CLIENT.parent / "diarchy-route.sh"),
-                "SSH_BIN": str(sleep),
-                "PING_BIN": str(self.write_executable("ping", "#!/bin/sh\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")),
-                "ROUTE_BIN": str(self.write_executable("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
-                "CONNECT_BIN": str(self.write_executable("nc", "#!/bin/sh\nexit 0\n")),
-            },
-        )
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        deadline = time.time() + 5
-        pid_file = self.runtime_dir / "pid"
-        while time.time() < deadline and not pid_file.exists():
-            time.sleep(0.01)
-        self.assertTrue(pid_file.exists())
-        proc.terminate()
-        stdout, stderr = proc.communicate(timeout=5)
-        self.assertEqual(proc.returncode, 0, stderr.decode())
-        self.assertFalse(pid_file.parent.exists())
+    def test_debug_diagnostics_are_bounded_and_private(self) -> None:
+        debug_log = self.tmpdir / "clipboard-debug.log"
+        previous, previous_stderr = os.environ.get("DIARCHY_CLIPBOARD_DEBUG_LOG"), sys.stderr
+        os.environ["DIARCHY_CLIPBOARD_DEBUG_LOG"] = str(debug_log)
+        with open(os.devnull, "w") as quiet:
+            sys.stderr = quiet
+            try:
+                for index in range(2500):
+                    self.client.emit_diagnostic(f"sent direction=local bytes={index}")
+            finally:
+                sys.stderr = previous_stderr
+                if previous is None:
+                    os.environ.pop("DIARCHY_CLIPBOARD_DEBUG_LOG", None)
+                else:
+                    os.environ["DIARCHY_CLIPBOARD_DEBUG_LOG"] = previous
+        self.assertLessEqual(debug_log.stat().st_size, 65536)
+        self.assertEqual(stat.S_IMODE(debug_log.stat().st_mode), 0o600)
+        self.assertIn("bytes=2499", debug_log.read_text())
 
 
 if __name__ == "__main__":

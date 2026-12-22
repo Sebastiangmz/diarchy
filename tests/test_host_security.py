@@ -153,7 +153,7 @@ class IngestDiskSafetyTests(unittest.TestCase):
 
 
 class ClipboardRemoteTests(unittest.TestCase):
-    """SEC-27: the host clipboard read is capped and the logs carry no payload digest."""
+    """SEC-27: the host clipboard read is capped."""
 
     def setUp(self) -> None:
         self.remote = runpy.run_path(str(HOST / "diarchy-clipboard-remote"))
@@ -179,22 +179,16 @@ class ClipboardRemoteTests(unittest.TestCase):
             "except BrokenPipeError:\n"
             "    pass\n"
         )
-        cap = self.remote["MAX_BYTES"]
-        payload = self.remote["read_host_clipboard_raw"]()
+        cap = self.remote["LIMITS"]["text/plain"]
+        payload = self.remote["wl_paste"](["--no-newline"], cap)
         self.assertEqual(len(payload), cap + 1)
-        self.assertIsNone(self.remote["read_host_clipboard"]())
-        self.assertIsNone(self.remote["frame_for_local_change"](payload, None))
+        self.assertFalse(self.remote["valid_payload"]("text/plain", payload))
 
     def test_a_small_selection_and_a_failing_reader_keep_their_behaviour(self) -> None:
         self.fake_wl_paste("import sys\nsys.stdout.write('hello')\n")
-        self.assertEqual(self.remote["read_host_clipboard_raw"](), b"hello")
+        self.assertEqual(self.remote["wl_paste"](["--no-newline"], 100), b"hello")
         self.fake_wl_paste("import sys\nsys.stdout.write('hello')\nsys.exit(1)\n")
-        self.assertIsNone(self.remote["read_host_clipboard_raw"]())
-
-    def test_log_lines_carry_no_digest_of_the_payload(self) -> None:
-        line = self.remote["diagnostic_message"]("sent", "remote", b"hunter2")
-        self.assertEqual(line, "sent direction=remote bytes=7")
-        self.assertNotIn("sha256", line)
+        self.assertIsNone(self.remote["wl_paste"](["--no-newline"], 100))
 
 
 class SpacedPathTests(unittest.TestCase):

@@ -100,15 +100,6 @@ check_user_service() {
   fi
 }
 
-check_kvm_service() {
-  if [[ -x "$SYSTEMCTL_BIN" ]] \
-    && "$SYSTEMCTL_BIN" --user is-active --quiet diarchy-kvm.service; then
-    ok "diarchy-kvm.service is active"
-  else
-    fail "diarchy-kvm.service is not active"
-  fi
-}
-
 check_executable "$BIN_DIR/diarchy-clipboard-remote" "Clipboard remote"
 check_executable "$BIN_DIR/diarchy-file-transfer-host-doctor" "Host doctor"
 check_executable "$BIN_DIR/diarchy-file-portal" "Host file portal"
@@ -122,7 +113,6 @@ check_command_available "$RSYNC_BIN" "rsync"
 check_command_available "$NOTIFY_SEND_BIN" "notify-send"
 check_python_version
 check_python_portal_dependencies
-check_kvm_service
 check_user_service
 
 printf '[ok] Summary: %d failure(s), %d warning(s)\n' "$failures" "$warnings"

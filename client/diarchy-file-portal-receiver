@@ -20,10 +20,15 @@ MAX_ERROR_CHARS = 1_024
 # Largest item the Mac accepts from the host, and the free space kept after a pull.
 MAX_ITEM_BYTES = 2 * 1024**3
 FREE_SPACE_RESERVE_BYTES = 512 * 1024**2
+# Bounds a connection attempt. The route options notice a dead connection within 15 s.
+SSH_OPTIONS = ["-o", "ConnectTimeout=10"]
 _ACTIVE_GET_CHILD: subprocess.Popen[str] | None = None
 _ACTIVE_SSH_CHILD: subprocess.Popen[bytes] | None = None
 _ACTIVE_CHILD_LOCK = threading.RLock()
 _STOP_REQUESTED = threading.Event()
+# Set by SIGUSR1 (and by a stop) to end the session and the pause before the next one.
+_WAKE = threading.Event()
+_TRANSFERRING = threading.Event()
 
 
 def _signal_process_group(child: subprocess.Popen[object], sig: signal.Signals) -> None:
@@ -35,13 +40,41 @@ def _signal_process_group(child: subprocess.Popen[object], sig: signal.Signals) 
         pass
 
 
-def _request_stop(*_ignored: object) -> None:
+def _request_stop() -> None:
     _STOP_REQUESTED.set()
+    _WAKE.set()
     with _ACTIVE_CHILD_LOCK:
         children = (_ACTIVE_GET_CHILD, _ACTIVE_SSH_CHILD)
     for child in children:
         if child is not None:
             _signal_process_group(child, signal.SIGTERM)
+
+
+def _request_reconnect() -> None:
+    """Drop the SSH session. A running transfer keeps it until the transfer is answered."""
+    with _ACTIVE_CHILD_LOCK:
+        _WAKE.set()
+        if not _TRANSFERRING.is_set() and _ACTIVE_SSH_CHILD is not None:
+            _signal_process_group(_ACTIVE_SSH_CHILD, signal.SIGTERM)
+
+
+def _forward_signals() -> None:
+    """Act on SIGTERM, SIGINT and SIGUSR1 in a thread: a signal handler must not take locks."""
+    read_end, write_end = os.pipe()
+
+    def forward(signum: int, _frame: object) -> None:
+        os.write(write_end, bytes([signum]))
+
+    def act() -> None:
+        while True:
+            if os.read(read_end, 1)[0] == signal.SIGUSR1:
+                _request_reconnect()
+            else:
+                _request_stop()
+
+    threading.Thread(target=act, daemon=True).start()
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+        signal.signal(signum, forward)
 
 
 def _run_get(argv: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -192,6 +225,10 @@ def process_records(
             remote_stdin.flush()
             continue
         execute = runner or _run_get
+        with _ACTIVE_CHILD_LOCK:
+            if _WAKE.is_set():
+                return aggregate
+            _TRANSFERRING.set()
         completed = execute(
             [*get_command, "get", "--", name],
             text=True,
@@ -213,6 +250,10 @@ def process_records(
             ack["error"] = (detail or f"diarchy-file exited {returncode}")[:MAX_ERROR_CHARS]
         remote_stdin.write(encode_record(ack))
         remote_stdin.flush()
+        with _ACTIVE_CHILD_LOCK:
+            _TRANSFERRING.clear()
+            if _WAKE.is_set():
+                return aggregate
 
 
 def mark_ready(ready_file: Path | None) -> None:
@@ -275,13 +316,20 @@ def receiver_session(
     )
     with _ACTIVE_CHILD_LOCK:
         _ACTIVE_SSH_CHILD = child
+        # A reconnect that arrived while the route was chosen.
+        if _WAKE.is_set():
+            _signal_process_group(child, signal.SIGTERM)
     assert child.stdin is not None and child.stdout is not None
-    previous_term = signal.signal(signal.SIGTERM, _request_stop)
-    previous_int = signal.signal(signal.SIGINT, _request_stop)
     try:
         await_session(child.stdout, ready_file)
         result = process_records(child.stdout, child.stdin, get_command, runner)
         child.stdin.close()
+        if _WAKE.is_set():
+            # ssh gets a moment to deliver the last answer; a dead connection must not hold the reconnect.
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                _signal_process_group(child, signal.SIGTERM)
         _wait_for_child(child)
         if child.returncode not in {0, None}:
             return 1
@@ -294,10 +342,9 @@ def receiver_session(
     finally:
         clear_ready(ready_file)
         with _ACTIVE_CHILD_LOCK:
+            _TRANSFERRING.clear()
             if _ACTIVE_SSH_CHILD is child:
                 _ACTIVE_SSH_CHILD = None
-        signal.signal(signal.SIGTERM, previous_term)
-        signal.signal(signal.SIGINT, previous_int)
 
 def _resolve_ssh_argv(route_script: Path) -> list[str]:
     bash = """
@@ -315,6 +362,7 @@ printf '%s\\0' "$DIARCHY_SSH_ALIAS" "${diarchy_ssh_options[@]}"
     alias, *options = parts
     return [
         os.environ.get("SSH_BIN", "ssh"),
+        *SSH_OPTIONS,
         *options,
         alias,
         "~/.local/bin/diarchy-file-portal-remote",
@@ -329,10 +377,12 @@ def supervise(
     base: float = 1.0,
     cap: float = 30.0,
     healthy: float = 60.0,
+    wake: threading.Event | None = None,
 ) -> int:
     """Run `run_once` again after every exit, with a doubling pause (capped); a session that lived at least
-    `healthy` seconds resets the pause. Returns the last exit code once `stop` is set."""
-    wait = sleep if sleep is not None else stop.wait
+    `healthy` seconds resets the pause. Setting `wake` ends the pause and resets it too. Returns the last exit code
+    once `stop` is set."""
+    wait = sleep if sleep is not None else (wake or stop).wait
     delay = base
     while True:
         started = now()
@@ -341,9 +391,14 @@ def supervise(
             return code
         if now() - started >= healthy:
             delay = base
-        wait(delay)
-        if stop.is_set():
-            return code
+        if not (wake and wake.is_set()):
+            wait(delay)
+            if stop.is_set():
+                return code
+        if wake and wake.is_set():
+            wake.clear()
+            delay = base
+            continue
         delay = min(delay * 2, cap)
 
 
@@ -373,9 +428,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return receiver_session(ssh_argv, get_command, ready_file=ready_file)
 
-    signal.signal(signal.SIGTERM, _request_stop)
-    signal.signal(signal.SIGINT, _request_stop)
-    return supervise(run_once, _STOP_REQUESTED)
+    _forward_signals()
+    return supervise(run_once, _STOP_REQUESTED, wake=_WAKE)
 
 
 if __name__ == "__main__":

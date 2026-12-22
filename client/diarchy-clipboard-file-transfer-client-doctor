@@ -11,8 +11,6 @@ ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
 SSH_BIN=${SSH_BIN:-/usr/bin/ssh}
 RSYNC_BIN=${RSYNC_BIN:-rsync}
-PBCOPY_BIN=${PBCOPY_BIN:-/usr/bin/pbcopy}
-PBPASTE_BIN=${PBPASTE_BIN:-/usr/bin/pbpaste}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
@@ -127,12 +125,12 @@ route_digest_is_reviewed() {
   [[ "$actual" == "$EXPECTED_ROUTE_SHA256" ]]
 }
 
-check_command_available "$PBCOPY_BIN" "pbcopy"
-check_command_available "$PBPASTE_BIN" "pbpaste"
 check_command_available "$SSH_BIN" "ssh"
 check_command_available "$RSYNC_BIN" "rsync"
 check_python_version
 check_executable "$BIN_DIR/diarchy-clipboard-bridge" "Clipboard bridge"
+check_executable "$BIN_DIR/diarchy-pasteboard" "Pasteboard helper"
+check_executable "$BIN_DIR/diarchy-link" "Link command"
 check_executable "$BIN_DIR/diarchy-file" "File transfer command"
 check_executable "$BIN_DIR/diarchy-route.sh" "Route contract"
 check_executable "$BIN_DIR/diarchy-config.sh" "Config loader"
