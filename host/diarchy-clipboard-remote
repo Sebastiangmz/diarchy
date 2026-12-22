@@ -7,9 +7,11 @@ selection, and each frame from stdin into `wl-copy`. What was selected when it c
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -24,13 +26,17 @@ LIMITS = {"text/plain": 1024 * 1024, "image/png": 20 * 1024 * 1024}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TEXT_TYPES = ("text/plain;charset=utf-8", "text/plain", "UTF8_STRING")
 PASSWORD_HINT = "x-kde-passwordManagerHint"
-# `wl-paste --watch` runs the command for each new selection; the line it prints is the notification.
-WATCH_ARGUMENTS = ["--watch", "sh", "-c", "cat >/dev/null; echo"]
+# `wl-paste --watch` runs the command for each new selection; the line it prints is the notification. A session that
+# was killed outright leaves its watcher behind: the next selection finds the pipe closed and ends it.
+WATCH_ARGUMENTS = ["--watch", "sh", "-c", 'trap "" PIPE; cat >/dev/null; echo || kill $PPID']
 # Watchers that end at once, in a row, before the session gives up.
 WAYLAND_RETRY_AFTER = 5
 # A selection equal to one received this recently is that copy arriving, not a new one.
 ECHO_SECONDS = 2.0
 CHUNK = 65536
+PROGRAM = "diarchy-clipboard-remote"
+# How long an older session has to end after TERM, and again after KILL.
+SESSION_GRACE = 2.0
 
 Selection = tuple[str, bytes]
 
@@ -249,6 +255,44 @@ def selection_digest(selection: Selection | None) -> str | None:
     return None if selection is None else hashlib.sha256(selection[1]).hexdigest()
 
 
+def is_session(pid: int) -> bool:
+    """True when `pid` runs this program: a recorded PID can belong to another process by now."""
+    try:
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=5
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return re.match(rf"(?:\S*/)?[Pp]ython[\d.]*\s+(?:.*/)?{re.escape(PROGRAM)}(?:\s|$)", command) is not None
+
+
+def end_session(pid: int) -> None:
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        if not is_session(pid):
+            return
+        try:
+            os.kill(pid, signum)
+        except OSError:
+            return
+        deadline = time.monotonic() + SESSION_GRACE
+        while is_session(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def replace_older_session(directory: str) -> None:
+    """End the earlier session of this program for this user, then record this one. After a Mac sleep sshd keeps the
+    dead session for hours. The record is never removed: a PID is verified before any signal."""
+    descriptor = os.open(os.path.join(directory, f"{PROGRAM}.pid"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "r+") as record:
+        fcntl.flock(record, fcntl.LOCK_EX)  # sessions that start together take turns, so exactly one stays
+        older = record.read(32).strip()
+        if older.isdigit() and int(older) not in (0, os.getpid()):
+            end_session(int(older))
+        record.seek(0)
+        record.truncate()
+        record.write(f"{os.getpid()}\n")
+
+
 class Remote:
     def __init__(self) -> None:
         self.selector = selectors.SelectSelector()
@@ -420,6 +464,10 @@ def main(argv: list[str]) -> int:
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, stop)
     try:
+        try:
+            replace_older_session(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        except OSError as error:
+            emit_diagnostic(f"cannot end an earlier session: {error}")
         return Remote().run()
     except BrokenPipeError:
         return 0

@@ -113,7 +113,7 @@ if args[0] == "--watch":
     compositor = root / os.environ.get("WAYLAND_DISPLAY", "")
     seen = None
     while True:
-        if not compositor.exists() or os.getppid() == 1:
+        if not compositor.exists():
             sys.exit(1)
         current = selection()
         if current is not None and current["generation"] != seen:
