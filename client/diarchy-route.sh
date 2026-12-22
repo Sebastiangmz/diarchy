@@ -7,6 +7,8 @@ ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
 # Seconds a probe of a host NAME may take: name lookup has no limit of its own (an mDNS name of an absent host).
 _DIARCHY_NAME_LIMIT=2
+# Set by diarchy-host-key alone: select a LAN host whatever key it has, so that a changed key can be confirmed.
+_DIARCHY_ROUTE_ANY_KEY=
 
 DIARCHY_ROUTE_NAME=${DIARCHY_ROUTE_NAME:-}
 DIARCHY_ROUTE_HOST=${DIARCHY_ROUTE_HOST:-}
@@ -155,7 +157,7 @@ _diarchy_route_probe() {
     kill "$watchdog" 2>/dev/null || true
     [[ $status -eq 0 ]] || return 1
   fi
-  [[ "$route_name" == lan ]] || return 0
+  [[ "$route_name" == lan && -z "$_DIARCHY_ROUTE_ANY_KEY" ]] || return 0
   _diarchy_route_identity "$host"
 }
 

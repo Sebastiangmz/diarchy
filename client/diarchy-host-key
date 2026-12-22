@@ -89,8 +89,13 @@ do_scan() {
   local diag_file scanned key_line fingerprint pending_tmp
   diag_file="$work_dir/route.diag"
   if ! select_diarchy_route auto 2>"$diag_file"; then
-    reason=$(tail -n 1 "$diag_file")
-    failed "${reason#diarchy-route: }."
+    # A reinstalled host has another key and fails the identity check. Reach it anyway: the user compares the
+    # fingerprint before anything is pinned.
+    _DIARCHY_ROUTE_ANY_KEY=1
+    if ! select_diarchy_route auto 2>"$diag_file"; then
+      reason=$(tail -n 1 "$diag_file")
+      failed "${reason#diarchy-route: }."
+    fi
   fi
   if ! scanned=$("$keyscan_bin" -T 5 -t ed25519 -p "$DIARCHY_SSH_PORT" "$DIARCHY_ROUTE_HOST" 2>/dev/null); then
     failed "Could not read the host key. Check that the host is online and SSH is running."
