@@ -93,10 +93,10 @@ class ClipboardTakeoverTests(TakeoverCase):
         for _ in range(3):
             peers = [self.start(), self.start()]
             wait_until(lambda: any(peer.process.poll() is not None for peer in peers), "both stayed")
-            time.sleep(0.3)
             running = [peer for peer in peers if peer.process.poll() is None]
             self.assertEqual(len(running), 1)
-            self.assertEqual(self.recorded(self.NAME), running[0].process.pid)
+            # The survivor records itself after the other one is gone.
+            wait_until(lambda: self.recorded(self.NAME) == running[0].process.pid, "the survivor is not recorded")
             running[0].close()
 
     def test_a_recorded_pid_that_is_now_another_program_is_left_alone(self) -> None:
@@ -173,10 +173,10 @@ class PortalTakeoverTests(TakeoverCase):
         for _ in range(3):
             pair = [self.start(), self.start()]
             wait_until(lambda: any(process.poll() is not None for process in pair), "both stayed")
-            time.sleep(0.3)
             running = [process for process in pair if process.poll() is None]
             self.assertEqual(len(running), 1)
-            self.assertEqual(self.recorded(self.NAME), running[0].pid)
+            # The survivor records itself after the other one is gone.
+            wait_until(lambda: self.recorded(self.NAME) == running[0].pid, "the survivor is not recorded")
             running[0].stdin.close()
             self.wait_exit(running[0])
 

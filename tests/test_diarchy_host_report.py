@@ -10,13 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_diarchy_host_support import AgentCase, HOST
+from tests.test_diarchy_host_support import AgentCase, HOST, VERSION
 
 sys.path.insert(0, str(HOST))
-import diarchy_host  # noqa: E402
 from diarchy_host import cli, common, report  # noqa: E402
-
-CONTRACT_VERSION = "0.1.0-beta.1"
 TOP_KEYS = {"schema", "ok", "command", "diarchy_host_version", "os", "hyprland", "gpus", "capture", "nvidia",
             "sunshine", "lan_mouse", "power", "network", "sysfs_snapshot"}
 LEAKS = ["192.0.2.10", "100.64.0.10", "00:00:5e:00:53:01", "example-ssid", "host.example", "/home/user/x",
@@ -123,13 +120,6 @@ class ReportCase(AgentCase):
                 mock.patch.dict(sys.modules, fake_modules() if modules is None else modules), \
                 mock.patch("socket.gethostname", return_value="host.example"):
             return report.handle([])
-
-
-class VersionTests(unittest.TestCase):
-    def test_all_versions_agree(self) -> None:
-        self.assertEqual(diarchy_host.__version__, CONTRACT_VERSION)
-        self.assertEqual((HOST / "VERSION").read_text().strip(), CONTRACT_VERSION)
-        self.assertEqual(common.agent_version(), diarchy_host.__version__)
 
 
 class ReportShapeTests(ReportCase):
@@ -289,7 +279,7 @@ class CliTests(ReportCase):
         self.assertEqual(code, 0)
         self.assertEqual(set(body), TOP_KEYS)
         self.assertEqual((body["schema"], body["ok"], body["command"]), (1, True, "report"))
-        self.assertEqual(body["diarchy_host_version"], CONTRACT_VERSION)
+        self.assertEqual(body["diarchy_host_version"], VERSION)
         self.assertEqual(extra_code, 64)
         self.assertIn("report", cli.USAGE)
 

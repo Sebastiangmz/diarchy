@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_diarchy_host_gpu import FakeSysfs
-from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B
+from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B, VERSION
 
 PACKAGE_TOOLS = ("wl-copy", "wl-paste", "rsync", "notify-send", "openssl", "jq", "curl")
 NOOP = "pass\n"
@@ -120,7 +120,7 @@ class PlatformPayloadTests(ProbeCase):
         self.assertEqual(body["schema"], 1)
         self.assertIs(body["ok"], True)
         self.assertEqual(body["command"], "probe")
-        self.assertEqual(body["agent_version"], "0.1.0-beta.1")
+        self.assertEqual(body["agent_version"], VERSION)
         self.assertEqual(set(body), {"schema", "ok", "command", "agent_version", "platform", "session",
                                      "components", "kvm", "required_actions"})
         platform = body["platform"]

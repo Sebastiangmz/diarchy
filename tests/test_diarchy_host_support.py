@@ -12,6 +12,7 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "host"
 LAUNCHER = HOST / "diarchy-host"
+VERSION = (HOST / "VERSION").read_text().strip()
 FP_A = ":".join(["AA"] * 32)
 FP_B = ":".join(["BB"] * 32)
 
