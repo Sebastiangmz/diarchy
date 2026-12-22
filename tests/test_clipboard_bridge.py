@@ -58,13 +58,14 @@ while True:
     time.sleep(0.01)
 """
 
-# Stands for `ssh`: the mode file says what the host does.
+# Stands for `ssh`: the mode file says what the host does. The host end is its own process, as behind sshd: killing
+# ssh only closes its pipes.
 FAKE_SSH = """\
 #!/bin/bash
 printf '%s\\n' "$*" >>"$FAKE_SSH_LOG"
 case $(cat "$FAKE_SSH_MODE") in
-  up) exec "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 ;;
-  noisy) echo 'Last login: today'; exec "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 ;;
+  up) "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 <&0; exit $? ;;
+  noisy) echo 'Last login: today'; "$FAKE_PYTHON" "$FAKE_REMOTE" --protocol 2 <&0; exit $? ;;
   old) echo 'error: unrecognized arguments: --protocol 2' >&2; exit 2 ;;
   stuck) exec "$FAKE_PYTHON" "$FAKE_STUCK" ;;
   *) exit 255 ;;
