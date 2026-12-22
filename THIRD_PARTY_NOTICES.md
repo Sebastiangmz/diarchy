@@ -21,14 +21,14 @@ Diarchy does not bundle Moonlight or Tailscale. The user installs Tailscale. Dia
 - Use: game-stream host that captures the Omarchy screen (Streaming mode).
 - Upstream: https://github.com/LizardByte/Sunshine
 - License: GPL-3.0
-- Pinned version: 2026.516.143833 (host installer, AppImage).
+- Pinned version: 2026.914.233613 (host installer, AppImage).
 
 ## Moonlight
 
 - Use: client on the Mac that shows the stream from Sunshine (Streaming mode).
 - Upstream: https://github.com/moonlight-stream/moonlight-qt
 - License: GPL-3.0
-- Pinned version: 6.1.0 (Mac installer). Diarchy does not bundle it.
+- Pinned version: 6.2.0 (Mac installer). Diarchy does not bundle it.
 
 ## Tailscale
 

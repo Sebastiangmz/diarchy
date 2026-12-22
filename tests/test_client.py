@@ -353,7 +353,7 @@ class ClientInstallerTests(unittest.TestCase):
         fake_sha256.write_text(
             "#!/usr/bin/env bash\n"
             "printf '%s  %s\\n' "
-            "'d494740eead8ad4e620cdc8feedb56083bc29cabbbeef34cb82585fd87725fa2' "
+            "'43617e5210d53968fcfb4a46526d1625a9056c6fe97e731673c31193dae776fc' "
             "\"${@: -1}\"\n"
         )
         fake_hdiutil.write_text(
@@ -415,9 +415,9 @@ class ClientInstallerTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Moonlight 6.1.0", result.stdout)
+        self.assertIn("Moonlight 6.2.0", result.stdout)
         self.assertIn(
-            "d494740eead8ad4e620cdc8feedb56083bc29cabbbeef34cb82585fd87725fa2",
+            "43617e5210d53968fcfb4a46526d1625a9056c6fe97e731673c31193dae776fc",
             result.stdout,
         )
         self.assertIn(str(home / "Applications" / "Moonlight.app"), result.stdout)
@@ -476,6 +476,7 @@ class ClientInstallerTests(unittest.TestCase):
             (home / ".local" / "bin" / "diarchy-client-doctor").exists()
         )
         self.assertTrue((home / ".local" / "bin" / "diarchy-config.sh").exists())
+        self.assertTrue((home / ".local" / "bin" / "diarchy-route.sh").exists())
         self.assertEqual(
             (home / ".local" / "bin" / "diarchy-config.sh").read_bytes(),
             (CLIENT / "diarchy-config.sh").read_bytes(),

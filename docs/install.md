@@ -109,7 +109,7 @@ Install notes:
   "Remove an old Mac from the host" in [uninstall.md](uninstall.md).
 
 On the Mac, the setup checklist also runs `client/install-lan-mouse.sh` (Lan Mouse app), `client/install-clipboard-file-transfer.sh`
-(clipboard bridge, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.1.0).
+(clipboard bridge, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.2.0).
 Grant Accessibility to Lan Mouse in System Settings, then Privacy & Security, when the checklist asks for it.
 
 ## d. Tailscale (optional)

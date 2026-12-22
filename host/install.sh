@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SUNSHINE_VERSION=2026.516.143833
-SUNSHINE_SHA256=d0ee0a9cfb66f27869b559455f84622d21615047ccf3443c9a2f572ca971c7a2
-SUNSHINE_URL="https://github.com/LizardByte/Sunshine/releases/download/v${SUNSHINE_VERSION}/sunshine.AppImage"
+SUNSHINE_VERSION=2026.914.233613
+SUNSHINE_SHA256=6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846
+SUNSHINE_URL="https://github.com/LizardByte/Sunshine/releases/download/v${SUNSHINE_VERSION}/Sunshine_${SUNSHINE_VERSION}_x86_64.AppImage"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 if [[ "${1:-}" == "--dry-run" ]]; then
@@ -105,8 +105,11 @@ OPT_ROOT=$HOME/.local/opt
 BIN_DIR=$HOME/.local/bin
 UNIT_DIR=$HOME/.config/systemd/user
 TARGET_DIR=$OPT_ROOT/sunshine-$SUNSHINE_VERSION
+# The launcher and `diarchy-host report` reach the version in use through this link, so only this script names it.
+CURRENT_LINK=$OPT_ROOT/sunshine
 APPIMAGE=$CACHE_DIR/sunshine-$SUNSHINE_VERSION.AppImage
 CREDENTIAL_FILE=$CONFIG_DIR/.diarchy-ui
+[[ -L $CURRENT_LINK || ! -e $CURRENT_LINK ]] || fail "Refusing to replace unexpected path: $CURRENT_LINK"
 
 step "Downloading and verifying Sunshine ${SUNSHINE_VERSION}"
 install -d -m 700 "$CACHE_DIR" "$OPT_ROOT" "$BIN_DIR"
@@ -137,6 +140,7 @@ if [[ ! -x "$TARGET_DIR/AppRun" ]]; then
   rmdir "$stage"
   trap - EXIT
 fi
+ln -sfn "sunshine-$SUNSHINE_VERSION" "$CURRENT_LINK" || fail "Could not point $CURRENT_LINK to $TARGET_DIR"
 backup_user_file "$BIN_DIR/sunshine" "$SCRIPT_DIR/sunshine" DIARCHY_LIBVA_PATH
 install -m 755 "$SCRIPT_DIR/sunshine" "$BIN_DIR/sunshine" || fail "Could not install $BIN_DIR/sunshine"
 version_output=$("$BIN_DIR/sunshine" --version 2>&1) ||
