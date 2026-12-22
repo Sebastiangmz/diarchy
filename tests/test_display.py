@@ -19,6 +19,10 @@ def lua_move(workspace: int, output: str) -> list[str]:
     ]
 
 
+def lua_focus_monitor(output: str) -> list[str]:
+    return ["dispatch", f'hl.dsp.focus({{ monitor = "{output}" }})']
+
+
 def lua_focus(workspace: int) -> list[str]:
     return ["dispatch", f'hl.dsp.focus({{ workspace = "{workspace}" }})']
 
@@ -109,8 +113,6 @@ class DisplayCommandTests(unittest.TestCase):
                         print(os.environ["FAKE_HYPR_INSTANCES"])
                     else:
                         mode = os.environ.get("FAKE_HYPR_MODE", "lua")
-                        with Path(os.environ["FAKE_HYPR_LOG"]).open("a") as log:
-                            log.write(json.dumps(args) + "\\n")
                         verb = args[0]
                         is_lua = len(args) > 1 and args[1].startswith("hl.dsp.")
                         move = re.search(r'move\\(\\{ workspace = "(\\d+)", monitor = "([^"]+)"', args[-1])
@@ -120,9 +122,71 @@ class DisplayCommandTests(unittest.TestCase):
 
                         def drop(name):
                             state["monitors"] = [m for m in state["monitors"] if m["name"] != name]
+                            arrange()
+
+                        def width(m):
+                            side = m.get("height" if m.get("transform", 0) % 2 else "width", 0)
+                            return side / m.get("scale", 1)
+
+                        def arrange():
+                            # explicit positions first, then every `auto` monitor right of all placed ones
+                            placed = [m for m in state["monitors"] if not m.get("auto") and not m.get("disabled")]
+                            for m in state["monitors"]:
+                                if m.get("auto") and not m.get("disabled"):
+                                    m["x"] = int(max([0] + [p.get("x", 0) + width(p) for p in placed]))
+                                    m["y"] = 0
+                                    placed.append(m)
                             save()
 
+                        def rule(name, mode, position, scale):
+                            size, rate = mode.split("@")
+                            for m in state["monitors"]:
+                                if m["name"] == name:
+                                    x, y = position.split("x")
+                                    m.update(width=int(size.split("x")[0]), height=int(size.split("x")[1]),
+                                             refreshRate=float(rate), x=int(x), y=int(y), scale=float(scale),
+                                             disabled=False, auto=False)
+                            arrange()
+
+                        def focus(monitor):
+                            for m in state["monitors"]:
+                                m["focused"] = m["name"] == monitor
+                            save()
+
+                        def move_workspace(number, to):
+                            for workspace in state["workspaces"]:
+                                if workspace["id"] == number:
+                                    for m in state["monitors"]:
+                                        if m["name"] != to and m.get("activeWorkspace", {}).get("id") == number:
+                                            m["activeWorkspace"] = {"id": 90 + number}  # Hyprland makes an empty one
+                                    workspace["monitor"] = to
+                            save()
+
+                        def apply(args):
+                            text = args[-1]
+                            if args[0] == "eval":
+                                found = re.search(r'output = "([^"]+)", mode = "([^"]+)", position = "([^"]+)", '
+                                                  r'scale = ([0-9.]+)', text)
+                                rule(*found.groups())
+                            elif args[0] == "keyword":
+                                rule(*args[2].split(","))
+                            elif found := re.search(r'focus\(\{ monitor = "([^"]+)"', text):
+                                focus(found[1])
+                            elif found := re.search(r'focus\(\{ workspace = "(\d+)"', text):
+                                for workspace in state["workspaces"]:
+                                    if workspace["id"] == int(found[1]):
+                                        for m in state["monitors"]:
+                                            if m["name"] == workspace["monitor"]:
+                                                m["activeWorkspace"] = {"id": workspace["id"]}
+                                                focus(m["name"])
+
                         if verb == "output":
+                            if args[1] == "create" and not any(m["name"] == args[3] for m in state["monitors"]) \
+                                    and "FAKE_CREATE_REPLY" not in os.environ:
+                                state["monitors"].append(
+                                    {"name": args[3], "auto": True, "width": 1920, "height": 1080, "scale": 1,
+                                     "activeWorkspace": {"id": 80}})
+                                arrange()
                             if args[1] == "create" and "FAKE_CREATE_REPLY" in os.environ:
                                 state["monitors"].append({"name": args[3]})
                                 save()
@@ -132,16 +196,17 @@ class DisplayCommandTests(unittest.TestCase):
                                     drop(args[2])
                                 print(os.environ["FAKE_REMOVE_REPLY"])
                             else:
+                                if args[1] == "remove":
+                                    drop(args[2])
                                 print("ok")
                         elif mode == "broken":
                             print("error: boom")
                         elif mode == "lua":
                             if verb == "eval" or (verb == "dispatch" and is_lua):
                                 if move:
-                                    for workspace in state["workspaces"]:
-                                        if workspace["id"] == int(move[1]):
-                                            workspace["monitor"] = move[2]
-                                    save()
+                                    move_workspace(int(move[1]), move[2])
+                                else:
+                                    apply(args)
                                 print("ok")
                             elif verb == "keyword":
                                 print("keyword can't work with non-legacy parsers. Use eval.")
@@ -153,7 +218,12 @@ class DisplayCommandTests(unittest.TestCase):
                             elif verb == "dispatch" and is_lua:
                                 print("Invalid dispatcher")
                             else:
+                                if verb == "keyword":
+                                    apply(args)
                                 print("ok")
+                        # last: a test that waits for this line then changes the state must not be overwritten
+                        with Path(os.environ["FAKE_HYPR_LOG"]).open("a") as log:
+                            log.write(json.dumps(args) + "\\n")
                     """
                 )
             )
@@ -315,6 +385,7 @@ class DisplayCommandTests(unittest.TestCase):
                 check=False,
                 timeout=timeout,
             )
+            self.monitors_after = json.loads(state_path.read_text())["monitors"]
             self.journal_calls = (
                 (temp / "journal.log").read_text().splitlines() if (temp / "journal.log").exists() else []
             )
@@ -337,6 +408,7 @@ class DisplayCommandTests(unittest.TestCase):
                 ["output", "create", "headless", "DIARCHY"],
                 LUA_RULE,
                 lua_move(1, "DIARCHY"),
+                lua_focus_monitor("DIARCHY"),
                 lua_focus(1),
             ],
         )
@@ -633,6 +705,7 @@ class DisplayCommandTests(unittest.TestCase):
                             LUA_RULE,
                             lua_move(1, "DIARCHY"),
                             lua_move(3, "DIARCHY"),
+                            lua_focus_monitor("DIARCHY"),
                             lua_focus(1),
                         ],
                     )
@@ -645,6 +718,7 @@ class DisplayCommandTests(unittest.TestCase):
                             ["keyword", "monitor", "DIARCHY,1920x1080@75,0x0,1"],
                             ["dispatch", "moveworkspacetomonitor", "1", "DIARCHY"],
                             ["dispatch", "moveworkspacetomonitor", "3", "DIARCHY"],
+                            ["dispatch", "focusmonitor", "DIARCHY"],
                             ["dispatch", "workspace", "1"],
                         ],
                     )
@@ -852,24 +926,24 @@ class DisplayCommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "DIARCHY")
         self.assertEqual(commands, [
-            ["output", "create", "headless", "DIARCHY"], self.rule("1536x0"),
-            lua_move(1, "DIARCHY"), lua_move(2, "DIARCHY"), lua_focus(2),
+            ["output", "create", "headless", "DIARCHY"], self.rule("-1600x0"),
+            lua_move(1, "DIARCHY"), lua_move(2, "DIARCHY"), lua_focus_monitor("DIARCHY"), lua_focus(2),
         ])
 
-    def test_virtual_is_placed_right_of_every_physical_monitor(self) -> None:
+    def test_virtual_is_placed_left_of_every_physical_monitor(self) -> None:
         monitors = [
             self.PANEL,
-            {"name": "DP-1", "width": 2560, "height": 1440, "x": 1536, "y": 0, "scale": 1.0, "transform": 1},
-            {"name": "DP-2", "width": 3840, "height": 2160, "x": 9000, "y": 0, "scale": 2.0, "disabled": True},
+            {"name": "DP-1", "width": 2560, "height": 1440, "x": -1440, "y": 0, "scale": 1.0, "transform": 1},
+            {"name": "DP-2", "width": 3840, "height": 2160, "x": -9000, "y": 0, "scale": 2.0, "disabled": True},
         ]
         result, commands = self.virtual(monitors=monitors)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("2976x0"), commands)
+        self.assertIn(self.rule("-3040x0"), commands)
 
     def test_virtual_rule_uses_legacy_syntax_on_a_legacy_config(self) -> None:
         result, commands = self.virtual(monitors=[self.PANEL], mode="legacy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(["keyword", "monitor", "DIARCHY,2560x1664@60,1536x0,1.6"], commands)
+        self.assertIn(["keyword", "monitor", "DIARCHY,2560x1664@60,-1600x0,1.6"], commands)
 
     def test_repeating_virtual_changes_nothing_and_leaves_the_panels_new_workspace(self) -> None:
         result, commands = self.virtual(
@@ -884,7 +958,7 @@ class DisplayCommandTests(unittest.TestCase):
             with self.subTest(change=change):
                 result, commands = self.virtual(monitors=[self.PANEL, self.VIRTUAL | change])
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(commands, [self.rule("1536x0")])
+                self.assertEqual(commands, [self.rule("-1600x0")])
 
     def test_invalid_headless_settings_in_the_env_file_fall_back_to_the_defaults(self) -> None:
         result, commands = self.virtual(
@@ -892,7 +966,7 @@ class DisplayCommandTests(unittest.TestCase):
             env_file='PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=1x1@1"; os.exit()\nHEADLESS_SCALE=3\n',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("1536x0", "1920x1080@75", "1"), commands)
+        self.assertIn(self.rule("-1920x0", "1920x1080@75", "1"), commands)
 
     def test_status_with_virtual_names_the_headless_output_although_the_panel_is_enabled(self) -> None:
         result, commands = self.virtual("status", monitors=[self.PANEL])
@@ -909,7 +983,8 @@ class DisplayCommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "eDP-1")
         self.assertEqual(commands, [
-            lua_move(4, "eDP-1"), lua_move(2, "eDP-1"), lua_focus(2), ["output", "remove", "DIARCHY"],
+            lua_move(4, "eDP-1"), lua_move(2, "eDP-1"), lua_focus_monitor("eDP-1"), lua_focus(2),
+            ["output", "remove", "DIARCHY"],
         ])
 
     def test_leaving_virtual_for_auto_repairs_stranded_windows(self) -> None:
@@ -918,12 +993,13 @@ class DisplayCommandTests(unittest.TestCase):
             env_file="PHYSICAL_OUTPUT=auto\n",
         )
         self.assertEqual(result.stdout.strip(), "eDP-1")
-        self.assertEqual(commands, [lua_move(2, "eDP-1"), lua_focus(2), ["output", "remove", "DIARCHY"]])
+        self.assertEqual(commands, [lua_move(2, "eDP-1"), lua_focus_monitor("eDP-1"), lua_focus(2),
+                                    ["output", "remove", "DIARCHY"]])
 
     def test_an_output_created_by_another_reconcile_is_used(self) -> None:
         result, commands = self.virtual(monitors=[self.PANEL], create_reply="error: name taken")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("1536x0"), commands)
+        self.assertIn(self.rule("-1600x0"), commands)
 
     def test_an_output_removed_by_another_restore_is_not_an_error(self) -> None:
         result, _ = self.virtual(
@@ -932,11 +1008,108 @@ class DisplayCommandTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    # --- the layout stays put although Hyprland re-places `auto` monitors after every change ----------------------
+
+    def passes(self, monitors: list[dict], count: int = 3, **kwargs: object) -> tuple[list[dict], list[list[str]]]:
+        """Runs `reconcile` `count` times on the same Hyprland. Returns the monitors and the commands after the
+        first pass."""
+        later: list[list[str]] = []
+        for index in range(count):
+            result, commands = self.virtual(monitors=monitors, **kwargs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            monitors = self.monitors_after
+            if index:
+                later += commands
+        return monitors, later
+
+    @staticmethod
+    def positions(monitors: list[dict]) -> dict[str, int]:
+        return {m["name"]: m["x"] for m in monitors}
+
+    def test_repeated_passes_do_not_walk_an_auto_panel_away(self) -> None:
+        monitors, later = self.passes([self.PANEL | {"auto": True}])
+        self.assertEqual(self.positions(monitors), {"eDP-1": 0, "DIARCHY": -1600})
+        self.assertEqual(later, [])
+
+    def test_a_mode_change_leaves_an_auto_panel_where_it_was(self) -> None:
+        monitors, _ = self.passes([self.PANEL | {"auto": True}], count=1)
+        other = "PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=1920x1080@60\nHEADLESS_SCALE=1\n"
+        monitors, later = self.passes(monitors, env_file=other)
+        self.assertEqual(self.positions(monitors), {"eDP-1": 0, "DIARCHY": -1920})
+        self.assertEqual(later, [])
+
+    def test_an_output_with_the_wanted_mode_that_overlaps_nothing_is_not_moved(self) -> None:
+        walked = [self.PANEL | {"x": 8768, "auto": True}, self.VIRTUAL | {"x": 7168}]
+        result, commands = self.virtual(monitors=walked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [])
+
+    # --- the focus follows the client, and the user's own choice stays --------------------------------------------
+
+    STREAMING = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 3, "monitor": "DIARCHY", "windows": 1},
+                 {"id": 9, "monitor": "eDP-1", "windows": 0}]
+
+    def monitors(self, focused: str, panel: int = 9, virtual: int = 2) -> list[dict]:
+        return [self.PANEL | {"focused": focused == "eDP-1", "activeWorkspace": {"id": panel}},
+                self.VIRTUAL | {"focused": focused == "DIARCHY", "activeWorkspace": {"id": virtual}}]
+
+    def test_the_virtual_display_opens_on_the_workspace_the_user_had_active(self) -> None:
+        for active, windows in ((5, 2), (7, 0)):
+            with self.subTest(active=active, windows=windows):
+                result, commands = self.virtual(
+                    monitors=[self.PANEL | {"focused": True, "activeWorkspace": {"id": active}}],
+                    workspaces=[{"id": 2, "monitor": "eDP-1", "windows": 4},
+                                {"id": active, "monitor": "eDP-1", "windows": windows}],
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(commands[-2:], [lua_focus_monitor("DIARCHY"), lua_focus(active)])
+
+    def test_a_connecting_client_gets_the_focus_that_stayed_on_the_panel(self) -> None:
+        commands = self.watch(
+            [{"line": self.sunshine("CLIENT CONNECTED")}], until=lua_focus(2),
+            monitors=self.monitors("eDP-1"), workspaces=self.STREAMING,
+        )
+        self.assertEqual(commands, [lua_focus_monitor("DIARCHY"), lua_focus(2)])
+
+    def test_a_connecting_client_leaves_a_focused_virtual_display_alone(self) -> None:
+        commands = self.watch(
+            [{"line": self.sunshine("CLIENT CONNECTED")},
+             {"line": self.sunshine("CLIENT DISCONNECTED")}],
+            until=lua_focus(3), monitors=self.monitors("DIARCHY", virtual=3), workspaces=self.STREAMING,
+        )
+        self.assertEqual(commands, [lua_move(2, "eDP-1"), lua_move(3, "eDP-1"), lua_focus_monitor("eDP-1"),
+                                    lua_focus(3)])
+
+    def test_a_later_pass_does_not_take_the_focus_back(self) -> None:
+        for windows, moves in ((0, []), (1, [lua_move(9, "DIARCHY")])):
+            with self.subTest(windows=windows):
+                workspaces = [dict(w, windows=windows) if w["id"] == 9 else w for w in self.STREAMING]
+                result, commands = self.virtual(monitors=self.monitors("eDP-1"), workspaces=workspaces)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(commands, moves)
+
+    def test_the_active_workspace_returns_to_the_panel_also_when_it_is_empty(self) -> None:
+        workspaces = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 7, "monitor": "DIARCHY", "windows": 0}]
+        commands = self.watch(
+            [{"line": self.sunshine("CLIENT DISCONNECTED")}], until=lua_focus(7),
+            monitors=self.monitors("DIARCHY", virtual=7), workspaces=workspaces,
+        )
+        self.assertEqual(commands[-2:], [lua_focus_monitor("eDP-1"), lua_focus(7)])
+
+    def test_disconnecting_does_not_take_the_focus_from_a_user_working_on_the_panel(self) -> None:
+        workspaces = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 4, "monitor": "eDP-1", "windows": 0}]
+        opened = [workspaces[0], workspaces[1] | {"windows": 1}]  # the user opens a window there during the stream
+        commands = self.watch(
+            [{"workspaces": opened, "line": self.sunshine("CLIENT DISCONNECTED")}], until=lua_move(2, "eDP-1"),
+            monitors=self.monitors("eDP-1", panel=4), workspaces=workspaces,
+        )
+        self.assertEqual(commands, [lua_move(2, "eDP-1")])
+
     # --- the virtual display while streaming: windows follow the client -------------------------------------------
 
     AT_STREAM = [{"id": 2, "monitor": "DIARCHY", "windows": 3}]
-    RELEASE = [lua_move(2, "eDP-1"), lua_focus(2)]
-    CAPTURE = [lua_move(2, "DIARCHY"), lua_focus(2)]
+    RELEASE = [lua_move(2, "eDP-1"), lua_focus_monitor("eDP-1"), lua_focus(2)]
+    CAPTURE = [lua_move(2, "DIARCHY"), lua_focus_monitor("DIARCHY"), lua_focus(2)]
 
     @staticmethod
     def sunshine(message: str) -> str:
@@ -983,7 +1156,8 @@ class DisplayCommandTests(unittest.TestCase):
             socat_sequence=[{"until": release, "times": 2, "exit": 23}],
         )
         self.assertEqual(result.returncode, 23, result.stderr)
-        self.assertEqual([c for c in commands if c != ["socat"]], self.RELEASE + self.RELEASE)
+        again = [lua_move(2, "eDP-1"), lua_focus(2)]  # the panel still has the focus
+        self.assertEqual([c for c in commands if c != ["socat"]], self.RELEASE + again)
 
     def test_an_ended_journal_reader_is_started_again(self) -> None:
         for code in (0, 1):

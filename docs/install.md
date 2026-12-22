@@ -106,6 +106,9 @@ Install notes:
 - If a run does not finish, `diarchy-host version` ends in `+incomplete` and the app offers the install again.
 - If the installer replaces `~/.local/bin/sunshine`, `~/.config/sunshine/apps.json` or `~/.local/bin/lan-mouse`, it first saves a
   copy named `<file>.diarchy-backup-<UTC stamp>`.
+- Streaming needs Sunshine's ports: TCP 47984, 47989, 47990, 48010 and UDP 47998-48000. They lie in Linux's default range
+  for outgoing connections, so another program can get one and Streaming then fails to start. The probe step
+  `reserve-stream-ports` prints a command (needs root) that reserves them once, also after a reboot.
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.
   The Mac installer removes old `homelab-*` commands and old Home Lab apps in the same way.
 - One host can pair with more than one Mac. A new authorization keeps the earlier ones. To remove a Mac, see

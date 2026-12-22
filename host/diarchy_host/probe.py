@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Callable, TypeVar
 
-from diarchy_host import gpu, kvmconfig, power, wifi
+from diarchy_host import gpu, kvmconfig, power, sunshine_ports, wifi
 from diarchy_host.common import (
     UNIT_KVM, UNIT_STREAM_SUNSHINE, AgentError, agent_version, home, resolve_bin, run, unit_active,
     unit_active_system,
@@ -227,6 +227,13 @@ def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, strea
                 "lid-policy", "recommended", "Keep the host awake when the lid closes",
                 "logind suspends the host on lid close, which stops streaming.",
                 LID_COMMAND,
+            ))
+        if (reserve := sunshine_ports.reservation_command(power.proc_root())) is not None:
+            actions.append(_action(
+                "reserve-stream-ports", "recommended", "Reserve Sunshine's ports",
+                "A program on this host can get one of Sunshine's ports for its own connection, and Streaming then"
+                " fails to start.",
+                reserve,
             ))
         actions += _gpu_actions()
         if streaming and (roaming := wifi.pin_action()) is not None:

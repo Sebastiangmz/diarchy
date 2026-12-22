@@ -130,18 +130,21 @@ output_exists() {
       'any(.[]; .name == $output)' >/dev/null
 }
 
-# The x position of the headless output: right of every enabled physical monitor, so it never overlaps one.
+# The x position of the headless output: left of the origin and of every enabled physical monitor. Hyprland puts an
+# `auto` monitor right of all others after every change, so an output on the right would push such a panel further
+# each time; on the left, the panel stays at 0.
 headless_x() {
   printf '%s\n' "$1" |
-    "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" '
-      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not))
-       | (.x // 0)
-         + ((if ((.transform // 0) % 2) == 1 then .height else .width end) // 0) / (.scale // 1)]
-      | (max // 0) | ceil'
+    "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" --argjson width "${HEADLESS_MODE%%x*}" \
+      --argjson scale "$HEADLESS_SCALE" '
+      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not)) | .x // 0]
+      | if length == 0 then 0 else ([0, min] | min) - ($width / $scale | ceil) end'
 }
 
+# The wanted mode and scale, on top of no physical monitor. Its position does not matter otherwise: moving it moves
+# `auto` monitors too.
 headless_is_correct() {
-  local monitors=$1 x=$2
+  local monitors=$1
   [[ $HEADLESS_MODE =~ ^([0-9]+)x([0-9]+)@([0-9]+([.][0-9]+)?)$ ]] ||
     return 1
 
@@ -154,18 +157,22 @@ headless_is_correct() {
       --argjson width "$width" \
       --argjson height "$height" \
       --argjson refresh "$refresh" \
-      --argjson x "$x" \
-      --argjson scale "$HEADLESS_SCALE" \
-      'any(.[];
-        .name == $output
-        and ((.disabled // false) | not)
-        and .width == $width
-        and .height == $height
-        and .refreshRate == $refresh
-        and .x == $x
-        and .y == 0
-        and .scale == $scale
-      )' >/dev/null
+      --argjson scale "$HEADLESS_SCALE" '
+      def area:
+        (.scale // 1) as $factor
+        | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
+        | {left: (.x // 0), top: (.y // 0)}
+        | . + {right: (.left + ($w // 0) / $factor), bottom: (.top + ($h // 0) / $factor)};
+      [.[] | select((.disabled // false) | not)] as $enabled
+      | ($enabled | map(select(.name == $output))[0]) as $virtual
+      | $virtual != null
+        and $virtual.width == $width
+        and $virtual.height == $height
+        and $virtual.refreshRate == $refresh
+        and $virtual.scale == $scale
+        and ($virtual | area) as $a
+        | all($enabled[] | select(.name != $output and .name != "FALLBACK") | area;
+              .right <= $a.left or $a.right <= .left or .bottom <= $a.top or $a.bottom <= .top)' >/dev/null
 }
 
 move_workspace() {
@@ -180,41 +187,70 @@ focus_workspace() {
     dispatch workspace "$1"
 }
 
-# All workspaces (id >= 1) on the headless output move to monitor $2 of the monitors $1. Then the one that was shown
-# there, else the first with windows, gets the focus. Special workspaces are moved by Hyprland itself.
-release_workspaces() {
-  local monitors=$1 to=$2 workspaces shown selection workspace
-  workspaces=$("$HYPRCTL_BIN" -j workspaces)
-  shown=$(printf '%s\n' "$monitors" |
-    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" 'map(select(.name == $output))[0].activeWorkspace.id // 0')
-  selection=$(printf '%s\n' "$workspaces" |
-    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson shown "$shown" '
-      [.[] | select(.monitor == $output and .id >= 1)] as $moved
-      | [$moved[] | select((.windows // 0) > 0) | .id] as $busy
-      | "\([$moved[].id] | join(" ")):\(if $busy | index($shown) then $shown else $busy[0] // "" end)"')
-  for workspace in ${selection%:*}; do
-    move_workspace "$workspace" "$to"
-  done
-  [[ -z ${selection#*:} ]] || focus_workspace "${selection#*:}"
+focus_monitor() {
+  hypr_send "focus monitor $1" \
+    dispatch "hl.dsp.focus({ monitor = \"$1\" })" \
+    dispatch focusmonitor "$1"
 }
 
-# Every workspace moves to the headless output; then the first one with windows gets the focus. When the output was
-# there before ($2 = 1), the empty workspace that Hyprland gave a physical monitor stays where it is.
-capture_workspaces() {
-  local monitors=$1 existed=$2 workspaces selection workspace
+# All workspaces (id >= 1) on the headless output move to monitor $2 of the monitors $1. Then the one that was shown
+# there, else the first with windows, gets the focus, unless the user is working on a physical monitor (a workspace
+# with windows is in focus there). Special workspaces are moved by Hyprland itself.
+release_workspaces() {
+  local monitors=$1 to=$2 workspaces selection moved shown focused workspace
   workspaces=$("$HYPRCTL_BIN" -j workspaces)
   selection=$(printf '%s\n' "$workspaces" |
-    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" --argjson existed "$existed" '
-      [$monitors[] | select(.name != $output and ((.disabled // false) | not)) | .activeWorkspace.id] as $shown
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" '
+      ($monitors | map(select(.name == $output))[0].activeWorkspace.id) as $virtual
+      | ($monitors | map(select(.focused // false))[0]) as $focused
+      | [.[] | select(.monitor == $output and .id >= 1)] as $moved
+      | [$moved[] | select((.windows // 0) > 0) | .id] as $busy
+      | (if $focused != null and $focused.name != $output and $focused.name != "FALLBACK"
+            and any(.[]; .id == $focused.activeWorkspace.id and .monitor == $focused.name and (.windows // 0) > 0)
+         then ""
+         elif any($moved[]; .id == $virtual) then $virtual
+         else $busy[0] // ""
+         end) as $shown
+      | "\([$moved[].id] | join(" ")):\($shown):\($focused.name // "")"')
+  IFS=: read -r moved shown focused <<<"$selection"
+  for workspace in $moved; do
+    move_workspace "$workspace" "$to"
+  done
+  [[ -n $shown ]] || return 0
+  [[ $focused == "$to" ]] || focus_monitor "$to"
+  focus_workspace "$shown"
+}
+
+# Every workspace moves to the headless output. When the output was there before ($2 = 1), the empty workspace that
+# Hyprland gave a physical monitor stays where it is. With $3 = 1 (a new output, or a client that just connected) a
+# focus that is not on the headless output goes there: to the workspace the user had in focus, else one with windows.
+# Otherwise the focus stays where the user put it.
+capture_workspaces() {
+  local monitors=$1 existed=$2 take=$3 workspaces selection moved shown take_focus workspace
+  workspaces=$("$HYPRCTL_BIN" -j workspaces)
+  selection=$(printf '%s\n' "$workspaces" |
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" --argjson existed "$existed" \
+      --argjson take "$take" '
+      [$monitors[] | select(.name != $output and ((.disabled // false) | not)) | .activeWorkspace.id] as $visible
+      | ($monitors | map(select(.name == $output))[0].activeWorkspace.id) as $virtual
+      | ($monitors | map(select(.focused // false))[0]) as $focused
       | [.[] | select(.monitor != $output and .id >= 1)
          | .id as $id
-         | select($existed == 0 or (.windows // 0) > 0 or ($shown | index($id) | not))] as $moved
-      | ([$moved[] | select((.windows // 0) > 0)] + $moved) as $preferred
-      | "\([$moved[].id] | join(" ")):\($preferred[0].id // "")"')
-  for workspace in ${selection%:*}; do
+         | select($existed == 0 or (.windows // 0) > 0 or ($visible | index($id) | not))] as $moved
+      | [(.[] | select(.monitor == $output and .id >= 1)), $moved[] | select((.windows // 0) > 0) | .id] as $busy
+      | ($take == 1 and $focused.name != $output) as $taking
+      | (if $taking | not then null
+         elif $existed == 0 and any($moved[]; .id == $focused.activeWorkspace.id) then $focused.activeWorkspace.id
+         else first(($focused.activeWorkspace.id, $virtual) | select(IN($busy[]))) // $busy[0] // $moved[0].id
+         end) as $shown
+      | "\([$moved[].id] | join(" ")):\($shown // ""):\(if $taking then 1 else 0 end)"')
+  IFS=: read -r moved shown take_focus <<<"$selection"
+  for workspace in $moved; do
     move_workspace "$workspace" "$HEADLESS_OUTPUT"
   done
-  [[ -z ${selection#*:} ]] || focus_workspace "${selection#*:}"
+  (( take_focus )) || return 0
+  focus_monitor "$HEADLESS_OUTPUT"
+  [[ -z $shown ]] || focus_workspace "$shown"
 }
 
 send_headless_monitor_rule() {
@@ -259,8 +295,10 @@ select_output() {
   return 0
 }
 
+# `reconcile take` is for a client that just connected: the focus goes to what it sees.
 reconcile() {
-  local monitors selected x existed=0
+  local monitors selected existed=0 take=0
+  [[ ${1:-} != take ]] || take=1
   load_configuration
   monitors=$(monitors_json)
   "$JQ_BIN" -e 'type == "array"' <<<"$monitors" >/dev/null
@@ -275,17 +313,17 @@ reconcile() {
     return 0
   fi
 
-  x=$(headless_x "$monitors")
   if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
     existed=1
-    if ! headless_is_correct "$monitors" "$x"; then
-      send_headless_monitor_rule "$x"
+    if ! headless_is_correct "$monitors"; then
+      send_headless_monitor_rule "$(headless_x "$monitors")"
     fi
   else
+    take=1
     hypr_output create headless "$HEADLESS_OUTPUT"
-    send_headless_monitor_rule "$x"
+    send_headless_monitor_rule "$(headless_x "$monitors")"
   fi
-  capture_workspaces "$monitors" "$existed"
+  capture_workspaces "$monitors" "$existed" "$take"
   RECONCILED_OUTPUT=$HEADLESS_OUTPUT
   printf '%s\n' "$RECONCILED_OUTPUT"
 }
@@ -404,7 +442,7 @@ watch_events() {
           ;;
         \[*'CLIENT CONNECTED'*)
           client_away=0
-          reconcile >/dev/null
+          reconcile take >/dev/null
           ;;
         \[*'CLIENT DISCONNECTED'*|\[*': Ping Timeout'*|'diarchy-sunshine.service: Main process exited'*)
           client_away=1
