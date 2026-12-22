@@ -145,7 +145,7 @@ public struct HostAgentClient: Sendable {
 
     /// Runs `diarchy-host <words> <flags>` and decodes the payload of its success envelope.
     /// `words` is the subcommand (used in timeout messages); `flags` are validated arguments appended after it.
-    private func call<Payload: Decodable>(
+    func call<Payload: Decodable>(
         _ words: [String], flags: [String] = [], timeout: TimeInterval? = nil, as type: Payload.Type
     ) async throws(HostAgentError) -> (payload: Payload, raw: String) {
         let subcommand = "diarchy-host " + words.joined(separator: " ")

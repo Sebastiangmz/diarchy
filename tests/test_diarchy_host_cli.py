@@ -46,7 +46,7 @@ class EnvelopeTests(AgentCase):
                 result, body = self.agent(*argv)
                 self.assertEqual(result.returncode, 64)
                 self.assertEqual(body["error"]["code"], "usage")
-                self.assertIn("usage: diarchy-host {version|probe|report|addresses|kvm|stream} ...",
+                self.assertIn("usage: diarchy-host {version|probe|report|addresses|metrics|kvm|stream} ...",
                               body["error"]["message"])
 
     def test_command_field_follows_first_non_option_token(self) -> None:

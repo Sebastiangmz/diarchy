@@ -32,6 +32,8 @@ struct MenuContent: View {
                 .foregroundStyle(.secondary)
             }
 
+            if model.hasConfig { HostPanelView() }
+
             Divider()
 
             VStack(spacing: 2) {
@@ -131,7 +133,7 @@ struct MenuContent: View {
 }
 
 /// A command row of the popover. Like a native menu item it fills with the accent color under the pointer.
-private struct MenuRow: View {
+struct MenuRow: View {
     let title: String
     let symbol: String
     let action: () -> Void
