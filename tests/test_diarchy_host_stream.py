@@ -167,7 +167,7 @@ class StreamTests(unittest.TestCase):
         with mock.patch.object(stream.common, "systemctl_user", side_effect=ctl), \
              mock.patch.object(stream.common, "unit_active", side_effect=lambda unit: unit in active), \
              mock.patch.object(stream.common, "unit_running", side_effect=lambda unit: unit in active), \
-             mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"])):
+             mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"], None)):
             self.assertEqual(stream.handle(["start"])["encoder"], "vaapi")
             self.assertEqual(stream.handle(["stop"]), {"service_active": False, "encoder": None})
         self.assertEqual(calls[0], ("stop", stream.common.UNIT_KVM))
@@ -187,7 +187,7 @@ class StreamTests(unittest.TestCase):
             stream.handle(["start"])
         self.assertEqual(ctx.exception.code, "not_installed")
         for output in ("nvenc\n", "vaapi\n", "junk\n"):
-            with self.subTest(output=output), mock.patch.object(stream.common, "unit_active", return_value=True), mock.patch.object(stream.common, "run", return_value=mock.Mock(returncode=0, stdout=output)):
+            with self.subTest(output=output), mock.patch.object(stream.common, "unit_active", return_value=True), mock.patch.object(stream.common, "run", return_value=mock.Mock(returncode=0, stdout=output, stderr="")):
                 self.assertEqual(stream.handle(["status"])["encoder"], output.strip() if output.strip() in ("nvenc", "vaapi") else "unknown")
         with mock.patch.object(stream.common, "unit_active", return_value=False):
             self.assertEqual(stream.handle(["status"]), {"service_active": False, "encoder": None})
@@ -200,6 +200,7 @@ class StreamTests(unittest.TestCase):
         systemctl.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(0)\n")
         systemctl.chmod(0o755)
         os.environ["SYSTEMCTL_BIN"] = str(systemctl)
+        os.environ["DIARCHY_SUNSHINE_CHECK_TIMEOUT"] = "0"
         for output, code in (("junk\n", 0), ("", 0), ("nvenc\n", 1)):
             checker = self.home / "checker"
             checker.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({output!r})\nsys.exit({code})\n")
@@ -207,8 +208,10 @@ class StreamTests(unittest.TestCase):
             os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(checker)
             with self.subTest(output=output, code=code):
                 self.assertEqual(stream.handle(["status"]), {"service_active": True, "encoder": "unknown"})
-                self.assertEqual(stream.handle(["start"]),
-                                 {"service_active": True, "encoder": "unknown", "codecs": [], "output": None})
+                started = stream.handle(["start"])
+                self.assertEqual({key: started[key] for key in ("service_active", "encoder", "codecs")},
+                                 {"service_active": True, "encoder": "unknown", "codecs": []})
+                self.assertTrue(started["warning"])
 
     def _free_port(self) -> int:
         probe = socket.socket()
@@ -245,7 +248,7 @@ class StreamTests(unittest.TestCase):
             patcher = mock.patch.object(stream.common, target, side_effect=side_effect)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"]))
+        patcher = mock.patch.object(stream, "_capabilities", return_value=("vaapi", ["h264", "hevc"], None))
         patcher.start()
         self.addCleanup(patcher.stop)
         return calls
@@ -607,7 +610,8 @@ class StreamTests(unittest.TestCase):
         self._logging_display("DIARCHY")
         self._fake_units(set())
         self.assertEqual(stream.handle(["start", "--output", "virtual"]),
-                         {"service_active": True, "encoder": "vaapi", "codecs": ["h264", "hevc"], "output": "DIARCHY"})
+                         {"service_active": True, "encoder": "vaapi", "codecs": ["h264", "hevc"], "output": "DIARCHY",
+                          "warning": None})
 
     def test_start_reads_the_codecs_from_the_checker_of_this_invocation(self) -> None:
         self._install_sunshine()
@@ -622,8 +626,45 @@ class StreamTests(unittest.TestCase):
         os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(checker)
         self.assertEqual(stream.handle(["start"]),
                          {"service_active": True, "encoder": "nvenc", "codecs": ["h264", "hevc", "av1"],
-                          "output": "eDP-1"})
+                          "output": "eDP-1", "warning": None})
         self.assertEqual(stream.handle(["status"]), {"service_active": True, "encoder": "nvenc"})
+
+    def _checker(self, script: str) -> None:
+        systemctl = self.home / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 0\n")
+        systemctl.chmod(0o755)
+        os.environ["SYSTEMCTL_BIN"] = str(systemctl)
+        checker = self.home / "checker"
+        checker.write_text(f"#!/bin/sh\n{script}\n")
+        checker.chmod(0o755)
+        os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(checker)
+
+    def test_start_warns_with_the_reason_of_a_failed_check(self) -> None:
+        self._install_sunshine()
+        self._logging_display("eDP-1")
+        os.environ["DIARCHY_SUNSHINE_CHECK_TIMEOUT"] = "0.3"
+        self._checker('echo "noise" >&2; echo "[fail] Sunshine reported a frame capture failure" >&2; exit 1')
+        started = stream.handle(["start"])
+        self.assertTrue(started["service_active"])
+        self.assertEqual(started["warning"], "Sunshine reported a frame capture failure")
+
+    def test_start_waits_for_a_log_that_is_still_being_written(self) -> None:
+        self._install_sunshine()
+        self._logging_display("eDP-1")
+        os.environ["DIARCHY_SUNSHINE_CHECK_TIMEOUT"] = "20"
+        seen = self.home / "checks"
+        self._checker(f'echo x >>{seen}\n[ "$(grep -c x {seen})" -ge 3 ] || {{ echo "[fail] no encoder yet" >&2; exit 1; }}\n'
+                      'echo "vaapi h264 hevc"')
+        started = stream.handle(["start"])
+        self.assertEqual((started["encoder"], started["warning"]), ("vaapi", None))
+
+    def test_start_warns_when_the_check_cannot_run(self) -> None:
+        self._install_sunshine()
+        self._logging_display("eDP-1")
+        os.environ["DIARCHY_SUNSHINE_CHECK_TIMEOUT"] = "0"
+        self._checker("exit 0")
+        os.environ["DIARCHY_SUNSHINE_CHECK_BIN"] = str(self.home / "no-checker")
+        self.assertIn("no-checker", stream.handle(["start"])["warning"])
 
     def test_start_saves_the_display_and_sets_the_audio(self) -> None:
         self._install_sunshine()

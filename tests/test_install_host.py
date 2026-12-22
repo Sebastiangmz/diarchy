@@ -270,6 +270,76 @@ class GateTests(InstallHostCase):
         self.assertEqual(self.stub_runs(), [])
 
 
+class InstalledStreamingTests(InstallHostCase):
+    """An upgrade brings Diarchy's Streaming along, whatever the caller asked for."""
+
+    def install_streaming_unit(self) -> None:
+        unit = self.home / ".config/systemd/user/diarchy-sunshine.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("[Unit]\n")
+
+    def test_installed_streaming_is_upgraded_without_the_flag(self) -> None:
+        self.allow_streaming()
+        self.install_streaming_unit()
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+
+    def test_a_sunshine_that_diarchy_did_not_install_is_left_alone(self) -> None:
+        self.allow_streaming()  # the probe asks for these as soon as any sunshine binary exists
+        sunshine = self.home / ".local/bin/sunshine"
+        sunshine.parent.mkdir(parents=True)
+        sunshine.write_text("#!/bin/sh\n")
+        sunshine.chmod(0o755)
+        self.assertEqual(self.run_install().returncode, 0)
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD])
+
+    def test_running_streaming_stops_the_run_before_anything_changes(self) -> None:
+        self.allow_streaming()
+        self.install_streaming_unit()
+        for active in ({"active": ["diarchy-sunshine.service"]}, {"activating": ["diarchy-sunshine.service"]}):
+            for args in ((), ("--with-streaming",)):
+                with self.subTest(active=active, args=args):
+                    self.fake_systemctl(**active)
+                    result = self.run_install(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn("[fail] install-host.sh: Streaming is running", result.stderr)
+                    self.assertIn("Stop Streaming", result.stderr)
+                    self.assertEqual(self.stub_runs(), [])
+                    self.assertFalse(self.agent_dir.exists())
+                    self.assertFalse((self.home / ".local/bin/diarchy-host").exists())
+
+
+class AgentVersionTests(InstallHostCase):
+    """The agent reports `<version>+incomplete` until every component installer finished."""
+
+    def installed_version(self) -> str:
+        return (self.agent_dir / "VERSION").read_text().strip()
+
+    def test_version_is_incomplete_while_the_components_install_and_complete_after(self) -> None:
+        version = (HOST / "VERSION").read_text().strip()
+        (self.host / LAN_MOUSE).write_text(
+            '#!/usr/bin/env bash\nprintf \'during %s\\n\' "$(<"$HOME/.local/share/diarchy/agent/VERSION")" >>"$FAKE_LOG"\n')
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"during {version}+incomplete", self.calls())
+        self.assertEqual(self.installed_version(), version)
+
+    def test_a_failed_component_leaves_the_version_incomplete(self) -> None:
+        version = (HOST / "VERSION").read_text().strip()
+        self.stub(CLIPBOARD, code=3)
+        self.assertEqual(self.run_install().returncode, 1)
+        self.assertEqual(self.installed_version(), f"{version}+incomplete")
+        self.stub(CLIPBOARD)
+        self.assertEqual(self.run_install().returncode, 0)
+        self.assertEqual(self.installed_version(), version)
+
+    def test_a_pending_required_action_leaves_the_version_incomplete(self) -> None:
+        self.assertEqual(self.run_install("--with-streaming").returncode, 2)  # uinput is not writable
+        self.assertEqual(self.installed_version(), (HOST / "VERSION").read_text().strip() + "+incomplete")
+
+
 class OutcomeTests(InstallHostCase):
     def test_failing_sub_installer_aborts_the_run(self) -> None:
         self.stub(LAN_MOUSE, code=3)

@@ -25,11 +25,15 @@ fi
 
 DEV_ROOT=${DIARCHY_DEV_ROOT:-/dev}
 PROC_ROOT=${DIARCHY_PROC_ROOT:-/proc}
+# What `cleanup` has to undo.
 kvm_stopped=0
+stream_units_started=0
+temporary_download=
+stage=
+credential_stage=
 
 fail() {
   printf '[fail] %s\n' "$1" >&2
-  restore_kvm
   exit 1
 }
 
@@ -45,6 +49,24 @@ restore_kvm() {
     fi
   fi
 }
+
+# The one EXIT trap: an error, a signal or a lost ssh connection leave no half-started stream unit and bring KVM back.
+cleanup() {
+  local status=$?
+  set +e
+  trap '' HUP INT TERM PIPE # nothing may cut the cleanup, also not its own messages into a closed pipe
+  rm -rf -- "$temporary_download" "$stage" "$credential_stage"
+  if (( stream_units_started )); then
+    systemctl --user stop diarchy-sunshine.service diarchy-display.service
+  fi
+  restore_kvm
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
 
 # B-12: keep a copy of a user file before it is replaced. Files that Diarchy installed earlier (identical to the new
 # file, or carrying the marker text) are not copied again.
@@ -115,21 +137,18 @@ step "Downloading and verifying Sunshine ${SUNSHINE_VERSION}"
 install -d -m 700 "$CACHE_DIR" "$OPT_ROOT" "$BIN_DIR"
 if [[ ! -f "$APPIMAGE" ]] || ! printf '%s  %s\n' "$SUNSHINE_SHA256" "$APPIMAGE" | sha256sum -c - >/dev/null 2>&1; then
   temporary_download=$APPIMAGE.download.$$
-  trap 'rm -f "${temporary_download:-}"' EXIT
   curl -sS --fail --location --proto '=https' --tlsv1.2 "$SUNSHINE_URL" --output "$temporary_download" ||
     fail "Could not download Sunshine from $SUNSHINE_URL. Check the network of the host, then run this installer again"
   printf '%s  %s\n' "$SUNSHINE_SHA256" "$temporary_download" | sha256sum -c - >/dev/null ||
     fail "The Sunshine download does not match SHA-256 $SUNSHINE_SHA256. Run this installer again; if it fails again, stop and report it"
   chmod 0755 "$temporary_download"
   mv "$temporary_download" "$APPIMAGE"
-  trap - EXIT
 fi
 chmod 0755 "$APPIMAGE"
 
 if [[ ! -x "$TARGET_DIR/AppRun" ]]; then
   [[ ! -e "$TARGET_DIR" ]] || fail "Refusing to replace unexpected path: $TARGET_DIR"
   stage=$OPT_ROOT/.sunshine-$SUNSHINE_VERSION.$$.stage
-  trap 'rm -rf "${stage:-}"' EXIT
   install -d -m 700 "$stage"
   (
     cd "$stage"
@@ -138,7 +157,6 @@ if [[ ! -x "$TARGET_DIR/AppRun" ]]; then
   [[ -x "$stage/squashfs-root/AppRun" ]] || fail "Sunshine AppImage extraction did not produce AppRun"
   mv "$stage/squashfs-root" "$TARGET_DIR"
   rmdir "$stage"
-  trap - EXIT
 fi
 ln -sfn "sunshine-$SUNSHINE_VERSION" "$CURRENT_LINK" || fail "Could not point $CURRENT_LINK to $TARGET_DIR"
 backup_user_file "$BIN_DIR/sunshine" "$SCRIPT_DIR/sunshine" DIARCHY_LIBVA_PATH
@@ -198,11 +216,9 @@ else
   fi
   if [[ ! -f $CREDENTIAL_FILE ]]; then
     credential_stage=$(mktemp "$CONFIG_DIR/.diarchy-ui.XXXXXX") || fail "Could not create a file in $CONFIG_DIR"
-    trap 'rm -f "${credential_stage:-}"' EXIT
     chmod 600 "$credential_stage"
     printf 'username=%s\npassword=%s\n' "$ui_username" "$ui_password" >"$credential_stage"
     mv "$credential_stage" "$CREDENTIAL_FILE"
-    trap - EXIT
   fi
   chmod 600 "$CREDENTIAL_FILE"
 fi
@@ -225,6 +241,7 @@ fi
 systemctl --user daemon-reload || fail "systemctl --user daemon-reload failed. Is the user systemd session running? Run: systemctl --user status"
 systemctl --user disable diarchy-display.service diarchy-sunshine.service ||
   fail "systemctl --user disable failed for the streaming units. Run: systemctl --user status diarchy-display.service diarchy-sunshine.service"
+stream_units_started=1
 systemctl --user restart diarchy-display.service diarchy-sunshine.service ||
   fail "systemctl --user restart failed for the streaming units. Run: journalctl --user -u diarchy-display.service -u diarchy-sunshine.service -n 50"
 systemctl --user is-active --quiet diarchy-display.service ||
@@ -249,6 +266,7 @@ printf '[info] Sunshine capture validated on %s with %s encoding\n' "$selected_o
 step "Leaving streaming services stopped"
 systemctl --user stop diarchy-sunshine.service diarchy-display.service ||
   fail "Could not stop the streaming units. Run: systemctl --user stop diarchy-sunshine.service diarchy-display.service"
+stream_units_started=0
 restore_kvm
 
 step "Removing old Sunshine versions"

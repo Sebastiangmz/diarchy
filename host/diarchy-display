@@ -103,11 +103,12 @@ load_configuration() {
 
 # Print the physical output to capture, or nothing when no physical monitor is enabled.
 # A configured name wins when it is enabled. Else: enabled internal panel, focused monitor, first monitor.
+# FALLBACK is the output Hyprland makes up while it has no monitor.
 select_physical() {
   local monitors=$1
   printf '%s\n' "$monitors" |
     "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" --arg want "$CONFIGURED_OUTPUT" '
-      [.[] | select(.name != $headless and ((.disabled // false) | not))] as $enabled
+      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not))] as $enabled
       | ($enabled | map(select(.name | test("^(eDP|LVDS|DSI)-")))) as $internal
       | ($enabled | map(select(.name == $want))[0].name) as $named
       | (if $want == "auto" then null else $named end)
@@ -133,7 +134,7 @@ output_exists() {
 headless_x() {
   printf '%s\n' "$1" |
     "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" '
-      [.[] | select(.name != $headless and ((.disabled // false) | not))
+      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not))
        | (.x // 0)
          + ((if ((.transform // 0) % 2) == 1 then .height else .width end) // 0) / (.scale // 1)]
       | (max // 0) | ceil'
@@ -290,22 +291,19 @@ reconcile() {
 }
 
 # Give the workspaces back to a physical monitor and remove the headless output. Never creates it.
+# Without a physical monitor (panel off) the output goes too: Hyprland keeps the workspaces of its last monitor and
+# gives them to the next one that appears.
 restore() {
   local monitors selected
   load_configuration
   monitors=$(monitors_json)
   "$JQ_BIN" -e 'type == "array"' <<<"$monitors" >/dev/null
   selected=$(select_physical "$monitors")
-  if [[ -z $selected ]]; then
-    RECONCILED_OUTPUT=$HEADLESS_OUTPUT
-    printf '%s\n' "$RECONCILED_OUTPUT"
-    return 0
-  fi
   if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
-    release_workspaces "$monitors" "$selected"
+    [[ -z $selected ]] || release_workspaces "$monitors" "$selected"
     hypr_output remove "$HEADLESS_OUTPUT"
   fi
-  RECONCILED_OUTPUT=$selected
+  RECONCILED_OUTPUT=${selected:-$HEADLESS_OUTPUT}
   printf '%s\n' "$RECONCILED_OUTPUT"
 }
 
@@ -341,8 +339,24 @@ event_socket() {
     "$runtime_dir" "$HYPRLAND_INSTANCE_SIGNATURE"
 }
 
-EVENT_DIR=
+# Sunshine's journal into the event pipe after $1 seconds. It reports its own end, so the watcher starts it again.
 JOURNAL_PID=
+follow_journal() {
+  (
+    child=
+    trap '[[ -z $child ]] || kill "$child" 2>/dev/null; exit 0' TERM
+    sleep "$1" &
+    child=$!
+    wait "$child"
+    "$JOURNALCTL_BIN" --user -u diarchy-sunshine.service -f -n 0 -o cat &
+    child=$!
+    wait "$child" || true
+    printf 'diarchy-journal-exit\n'
+  ) >&3 &
+  JOURNAL_PID=$!
+}
+
+EVENT_DIR=
 stop_watching() {
   [[ -z $JOURNAL_PID ]] || kill "$JOURNAL_PID" 2>/dev/null || true
   [[ -z $EVENT_DIR ]] || rm -rf "$EVENT_DIR"
@@ -360,10 +374,7 @@ watch_events() {
   event_pipe=$EVENT_DIR/events
   mkfifo "$event_pipe"
   exec 3<>"$event_pipe"
-  if [[ $CONFIGURED_OUTPUT == virtual ]]; then
-    "$JOURNALCTL_BIN" --user -u diarchy-sunshine.service -f -n 0 -o cat >&3 &
-    JOURNAL_PID=$!
-  fi
+  [[ $CONFIGURED_OUTPUT != virtual ]] || follow_journal 0
 
   while true; do
     socket=$(event_socket)
@@ -379,6 +390,7 @@ watch_events() {
           socat_status=${event##* }
           break
           ;;
+        diarchy-journal-exit) follow_journal 1 ;;
         monitoradded*|monitorremoved*)
           [[ $(event_monitor "$event") != "$HEADLESS_OUTPUT" ]] || continue
           reconcile >/dev/null

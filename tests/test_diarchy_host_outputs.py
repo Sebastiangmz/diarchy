@@ -73,6 +73,9 @@ class ResolveOutputTests(unittest.TestCase):
                     outputs.resolve_output(bad, [])
                 self.assertEqual(ctx.exception.code, "usage")
 
+    def test_hyprlands_fallback_output_is_never_selected(self) -> None:
+        self.assertEqual(outputs.resolve_output("auto", [mon("FALLBACK", focused=True)]), "DIARCHY")
+
     def test_is_internal(self) -> None:
         self.assertTrue(all(outputs.is_internal(n) for n in ("eDP-1", "LVDS-2", "DSI-1")))
         self.assertFalse(any(outputs.is_internal(n) for n in ("DP-1", "HDMI-A-1", "DIARCHY", "eDP")))

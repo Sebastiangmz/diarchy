@@ -91,7 +91,8 @@ The app does these steps for you in the setup checklist. This section shows them
    - installs the agent in `~/.local/share/diarchy/agent` and `~/.local/bin/diarchy-host`;
    - runs `diarchy-host probe` and stops if the platform is not supported or a required action is pending;
    - installs Lan Mouse 0.11.0 and the clipboard and file portal tools, each with a pinned SHA-256 check;
-   - with `--with-streaming`, installs Sunshine and the `diarchy-sunshine` and `diarchy-display` user units.
+   - with `--with-streaming`, or when Diarchy already installed Streaming on this host, installs or upgrades Sunshine and
+     the `diarchy-sunshine` and `diarchy-display` user units.
 5. Run the commands that `diarchy-host probe` prints for pending steps, if any. Typical ones are a udev rule for
    `/dev/uinput` and a logind drop-in so closing the lid does not suspend a laptop host. Read each command before you run it.
 6. Check the host. Run `~/.local/bin/diarchy-kvm-host-doctor` (installed in all cases). `~/.local/bin/diarchy-host-doctor <mac-address>`
@@ -100,7 +101,9 @@ The app does these steps for you in the setup checklist. This section shows them
    Streaming pairing uses a PIN in Moonlight.
 
 Install notes:
-- The installer refuses to run while `diarchy-sunshine.service` is active. Stop Streaming first (`diarchy-host stream stop`).
+- The installer refuses to install or upgrade Streaming while it runs, before it changes anything. Stop Streaming first
+  (`diarchy-host stream stop`).
+- If a run does not finish, `diarchy-host version` ends in `+incomplete` and the app offers the install again.
 - If the installer replaces `~/.local/bin/sunshine`, `~/.config/sunshine/apps.json` or `~/.local/bin/lan-mouse`, it first saves a
   copy named `<file>.diarchy-backup-<UTC stamp>`.
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.

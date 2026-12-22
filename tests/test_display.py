@@ -211,7 +211,15 @@ class DisplayCommandTests(unittest.TestCase):
                     with Path(os.environ["FAKE_JOURNAL_LOG"]).open("a") as log:
                         log.write(" ".join(sys.argv[1:]) + "\\n")
                     commands = Path(os.environ["FAKE_HYPR_LOG"])
-                    for step in json.loads(os.environ["FAKE_JOURNAL"]):
+                    # `{"exit": N}` ends one run of journalctl; the next run continues after it.
+                    runs = Path(os.environ["FAKE_JOURNAL_LOG"]).read_text().count("\\n")
+                    steps = json.loads(os.environ["FAKE_JOURNAL"])
+                    for _ in range(runs - 1):
+                        ends = [index for index, step in enumerate(steps) if "exit" in step]
+                        steps = steps[ends[0] + 1:] if ends else []
+                    for step in steps:
+                        if "exit" in step:
+                            raise SystemExit(step["exit"])
                         deadline = time.monotonic() + 10
                         while "wait" in step and not (
                             commands.exists() and commands.read_text().count(step["wait"]) >= step.get("times", 1)
@@ -571,7 +579,9 @@ class DisplayCommandTests(unittest.TestCase):
                         ],
                     )
 
-    def test_restore_keeps_the_headless_output_when_no_physical_monitor_is_enabled(self) -> None:
+    def test_restore_without_a_physical_monitor_removes_the_headless_output(self) -> None:
+        # Hyprland keeps the workspaces of its last output and gives them to the next monitor that appears, so
+        # nothing has to wait for the panel.
         result, commands = self.run_display(
             "restore",
             monitors=[{"name": "eDP-1", "disabled": True}, {"name": "DIARCHY", "disabled": False}],
@@ -579,8 +589,16 @@ class DisplayCommandTests(unittest.TestCase):
             physical=None,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [["output", "remove", "DIARCHY"]])
+
+    def test_hyprlands_fallback_output_is_not_a_physical_monitor(self) -> None:
+        monitors = [{"name": "FALLBACK", "disabled": False, "focused": True, "x": 0, "y": 0,
+                     "width": 1920, "height": 1080, "scale": 1}]
+        result, _ = self.run_display("status", monitors=monitors, physical=None)
+        self.assertEqual(result.stdout.splitlines()[0], "DIARCHY")
+        result, commands = self.run_display("reconcile", monitors=monitors, physical=None)
         self.assertEqual(result.stdout.strip(), "DIARCHY")
-        self.assertEqual(commands, [])
+        self.assertEqual(commands[:2], [["output", "create", "headless", "DIARCHY"], LUA_RULE])
 
     def test_restore_never_creates_the_headless_output(self) -> None:
         for monitors, expected in (
@@ -966,6 +984,14 @@ class DisplayCommandTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertEqual([c for c in commands if c != ["socat"]], self.RELEASE + self.RELEASE)
+
+    def test_an_ended_journal_reader_is_started_again(self) -> None:
+        for code in (0, 1):
+            with self.subTest(exit=code):
+                commands = self.watch(
+                    [{"exit": code}, {"line": self.sunshine("CLIENT DISCONNECTED")}], until=self.RELEASE[-1])
+                self.assertEqual(commands, self.RELEASE)
+                self.assertEqual(len(self.journal_calls), 2)
 
     def test_the_first_start_of_sunshine_moves_nothing(self) -> None:
         commands = self.watch(
