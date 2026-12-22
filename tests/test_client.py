@@ -15,6 +15,17 @@ TAILSCALE_HOST = "100.64.0.10"
 INSTALLER = CLIENT / "install.sh"
 DOCTOR = CLIENT / "diarchy-client-doctor"
 MOONLIGHT_BUNDLE_ID = "com.moonlight-stream.Moonlight"
+LEARNED_HOST = "198.51.100.11"
+# The two route functions the launcher takes from diarchy-route.sh.
+ROUTE_STUB = """\
+diarchy_lan_candidates() {
+  local host
+  for host in $DIARCHY_LAN_HOST ${FAKE_LEARNED:-}; do printf '%s\\n' "$host"; done
+}
+diarchy_route_verify_identity() {
+  [[ " ${FAKE_OTHER_DEVICES:-} " != *" $1 "* ]]
+}
+"""
 LAUNCHER_BUNDLE_ID = "dev.sebastiangmz.diarchy"
 
 
@@ -31,6 +42,10 @@ class ClientLauncherTests(unittest.TestCase):
         lan_host: str = LAN_HOST,
         remote_host: str = TAILSCALE_HOST,
         extra_env: dict[str, str] | None = None,
+        probes_by_host: dict[str, tuple[int, tuple[float, ...]]] | None = None,
+        other_devices: str = "",
+        learned: str = "",
+        silent: str = "",
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[list[str]], list[list[str]]]:
         self.assertTrue(LAUNCHER.exists(), "client/diarchy-stream must exist")
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -67,7 +82,7 @@ class ClientLauncherTests(unittest.TestCase):
                 "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "if host == os.environ.get('FAKE_ROUTE_FAILURE'):\n"
                 "    raise SystemExit(1)\n"
-                "interface = os.environ['FAKE_LAN_INTERFACE'] if host == os.environ['DIARCHY_LAN_HOST'] else 'utun4'\n"
+                "interface = 'utun4' if host == os.environ['DIARCHY_TAILSCALE_HOST'] else os.environ['FAKE_LAN_INTERFACE']\n"
                 "print(f'   route to: {host}')\n"
                 "print(f'  interface: {interface}')\n"
             )
@@ -75,7 +90,7 @@ class ClientLauncherTests(unittest.TestCase):
                 "#!/usr/bin/env python3\n"
                 "import os, sys\n"
                 "host = sys.argv[-2]\n"
-                "raise SystemExit(1 if host == os.environ.get('FAKE_SERVICE_FAILURE') else 0)\n"
+                "raise SystemExit(1 if host in os.environ['FAKE_SILENT'].split() else 0)\n"
             )
             moonlight.write_text(
                 "#!/usr/bin/env python3\n"
@@ -85,13 +100,15 @@ class ClientLauncherTests(unittest.TestCase):
             )
             for executable in (ping, route, connect, moonlight):
                 executable.chmod(0o755)
+            route_lib = temp / "diarchy-route.sh"
+            route_lib.write_text(ROUTE_STUB)
 
             probes = {
                 host: [loss, list(samples)]
                 for host, probe in ((lan_host, lan), (remote_host, remote))
                 if host and probe is not None
                 for loss, samples in (probe,)
-            }
+            } | {host: [loss, list(samples)] for host, (loss, samples) in (probes_by_host or {}).items()}
             result = subprocess.run(
                 [str(LAUNCHER), *args],
                 env=os.environ
@@ -106,7 +123,13 @@ class ClientLauncherTests(unittest.TestCase):
                     "CONNECT_BIN": str(connect),
                     "FAKE_PROBES": json.dumps(probes),
                     "FAKE_ROUTE_FAILURE": route_failure or "",
-                    "FAKE_SERVICE_FAILURE": service_failure or "",
+                    "FAKE_SILENT": " ".join(filter(None, (service_failure, silent))),
+                    "DIARCHY_ROUTE_SH": str(route_lib),
+                    "FAKE_LEARNED": learned,
+                    "FAKE_OTHER_DEVICES": other_devices,
+                    "DIARCHY_STREAM_DISPLAY": "fullscreen",
+                    "DIARCHY_STREAM_AUDIO": "1",
+                    "DIARCHY_STREAM_CODEC": "auto",
                     "FAKE_LAN_INTERFACE": lan_interface,
                     "FAKE_PING_LOG": str(ping_log),
                     "FAKE_ROUTE_LOG": str(route_log),
@@ -148,6 +171,91 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertNotIn("--performance-overlay", command)
         self.assertIn("--no-audio-on-host", command)
         self.assertIn("--absolute-mouse", command)
+
+    HEALTHY = (0, (3.0, 3.0, 3.0, 3.0))
+
+    def moonlight_args(self, lan=HEALTHY, remote=None, **env: str) -> list[str]:
+        result, _, _, launches = self.run_client(lan=lan, remote=remote, extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(launches), 1)
+        return launches[0]
+
+    @staticmethod
+    def option(argv: list[str], name: str) -> str:
+        return argv[argv.index(name) + 1]
+
+    def test_display_mode_comes_from_the_config(self) -> None:
+        for mode in ("fullscreen", "borderless", "windowed"):
+            with self.subTest(mode=mode):
+                argv = self.moonlight_args(DIARCHY_STREAM_DISPLAY=mode)
+                self.assertEqual(self.option(argv, "--display-mode"), mode)
+
+    def test_audio_off_leaves_the_sound_on_the_host(self) -> None:
+        on = self.moonlight_args(DIARCHY_STREAM_AUDIO="1")
+        off = self.moonlight_args(DIARCHY_STREAM_AUDIO="0")
+        self.assertIn("--no-audio-on-host", on)
+        self.assertNotIn("--audio-on-host", on)
+        self.assertIn("--audio-on-host", off)
+        self.assertNotIn("--no-audio-on-host", off)
+
+    def test_codec_comes_from_the_config_and_auto_means_hevc(self) -> None:
+        for configured, passed in (("auto", "HEVC"), ("HEVC", "HEVC"), ("H264", "H.264"), ("AV1", "AV1")):
+            with self.subTest(configured=configured):
+                argv = self.moonlight_args(DIARCHY_STREAM_CODEC=configured)
+                self.assertEqual(self.option(argv, "--video-codec"), passed)
+        degraded = self.moonlight_args(lan=(10, (40.0,) * 4), DIARCHY_STREAM_CODEC="AV1")
+        self.assertEqual(self.option(degraded, "--video-codec"), "H.264")
+
+    def test_auto_resolution_means_1080p(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            loader = Path(temp) / "config.sh"  # the environment is the whole configuration here
+            loader.write_text("diarchy_config_load() { :; }\n")
+            argv = self.moonlight_args(
+                DIARCHY_CONFIG_SH=str(loader), DIARCHY_STREAM_RESOLUTION="auto", DIARCHY_STREAM_FPS="60",
+                DIARCHY_STREAM_OVERLAY="0")
+        self.assertEqual(self.option(argv, "--resolution"), "1920x1080")
+        self.assertEqual(self.option(argv, "--bitrate"), "25000")
+
+    def test_bitrate_follows_resolution_and_frame_rate(self) -> None:
+        for resolution, fps, lan_rate, tailscale_rate in (
+            ("1280x720", "60", "10000", "6000"),
+            ("1920x1080", "30", "25000", "15000"),
+            ("1920x1080", "60", "25000", "15000"),
+            ("1920x1080", "90", "37500", "22500"),
+            ("2560x1440", "60", "40000", "24000"),
+            ("2560x1664", "60", "40000", "24000"),
+            ("3840x2160", "60", "60000", "36000"),
+            ("2560x1440", "120", "60000", "36000"),
+        ):
+            with self.subTest(resolution=resolution, fps=fps):
+                env = {"DIARCHY_STREAM_RESOLUTION": resolution, "DIARCHY_STREAM_FPS": fps}
+                self.assertEqual(self.option(self.moonlight_args(**env), "--bitrate"), lan_rate)
+                away = self.moonlight_args(lan=None, remote=(0, (30.0,) * 4), **env)
+                self.assertEqual(self.option(away, "--bitrate"), tailscale_rate)
+
+    def test_a_learned_lan_address_is_used_when_the_configured_one_is_silent(self) -> None:
+        result, pings, _, launches = self.run_client(
+            lan=None, remote=None, learned=LEARNED_HOST, silent=LAN_HOST,
+            probes_by_host={LEARNED_HOST: self.HEALTHY},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(launches[0][:2], ["stream", LEARNED_HOST])
+        self.assertEqual([call[-1] for call in pings], [LEARNED_HOST])
+
+    def test_the_configured_address_is_preferred_over_learned_ones(self) -> None:
+        launches = self.run_client(
+            lan=self.HEALTHY, remote=None, learned=LEARNED_HOST, probes_by_host={LEARNED_HOST: self.HEALTHY},
+        )[3]
+        self.assertEqual(launches[0][:2], ["stream", LAN_HOST])
+
+    def test_another_device_on_an_old_lan_address_is_never_chosen(self) -> None:
+        remote = (0, (20.0,) * 4)
+        launches = self.run_client(lan=self.HEALTHY, remote=remote, other_devices=LAN_HOST)[3]
+        self.assertEqual(launches[0][:2], ["stream", TAILSCALE_HOST])
+        result, _, _, launches = self.run_client(
+            lan=self.HEALTHY, remote=remote, other_devices=LAN_HOST, args=("--force-lan",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(launches, [])
 
     def test_overlay_flag_only_when_enabled(self) -> None:
         on = self.run_client(lan=(0, (3.0, 3.0, 3.0, 3.0)), remote=None,
@@ -243,11 +351,8 @@ class ClientLauncherTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("route=remote", result.stdout)
-        self.assertEqual([call[-1] for call in ping_calls], [LAN_HOST, TAILSCALE_HOST])
-        self.assertEqual(
-            route_calls,
-            [["-n", "get", LAN_HOST], ["-n", "get", TAILSCALE_HOST]],
-        )
+        self.assertEqual([call[-1] for call in ping_calls], [TAILSCALE_HOST])
+        self.assertEqual(route_calls, [["-n", "get", TAILSCALE_HOST]])
         self.assertEqual(moonlight_calls[0][1], TAILSCALE_HOST)
 
     def test_lan_ip_routed_through_tunnel_falls_back_to_explicit_tailnet_host(self) -> None:

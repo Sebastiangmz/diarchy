@@ -19,6 +19,7 @@ fail() {
 }
 SCRIPT_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 CONFIG_LIB=${DIARCHY_CONFIG_SH:-$SCRIPT_PATH/diarchy-config.sh}
+ROUTE_LIB=${DIARCHY_ROUTE_SH:-$SCRIPT_PATH/diarchy-route.sh}
 
 probe_candidate() {
   local host=$1 candidate=$2 ping_output ping_status route_output samples
@@ -116,9 +117,31 @@ save_remote_probe() {
   remote_interface=$probe_interface
 }
 
+# The LAN candidates whose Sunshine port answers, in order of preference. All are tried at once, so the addresses
+# learned on other networks cost one second together.
+answering_lan_hosts() {
+  local host index
+  local -a hosts=() checks=()
+  while IFS= read -r host; do
+    "$CONNECT_BIN" -z -G 1 -w 1 "$host" "$SUNSHINE_CONTROL_PORT" >/dev/null 2>&1 &
+    checks+=($!)
+    hosts+=("$host")
+  done < <(diarchy_lan_candidates)
+  for (( index = 0; index < ${#hosts[@]}; index++ )); do
+    if wait "${checks[index]}"; then printf '%s\n' "${hosts[index]}"; fi
+  done
+}
+
+# The first answering candidate that is the pinned host (not another device on an old address) becomes LAN_HOST.
 probe_lan() {
-  probe_candidate "$LAN_HOST" lan || true
-  save_lan_probe
+  local host
+  for host in $(answering_lan_hosts); do
+    diarchy_route_verify_identity "$host" || continue
+    probe_candidate "$host" lan || continue
+    LAN_HOST=$host
+    save_lan_probe
+    return 0
+  done
 }
 
 probe_remote() {
@@ -126,19 +149,38 @@ probe_remote() {
   save_remote_probe
 }
 
+# kbit/s for resolution $1 (WxH) at $2 fps: by height at 60 fps, more in proportion above it, at most 60000.
+stream_bitrate() {
+  local height=$(( 10#${1#*x} )) fps=$(( 10#$2 )) rate
+  if (( height <= 720 )); then
+    rate=10000
+  elif (( height <= 1200 )); then
+    rate=25000
+  elif (( height <= 1800 )); then
+    rate=40000
+  else
+    rate=60000
+  fi
+  (( fps <= 60 )) || rate=$(( rate * fps / 60 ))
+  printf '%d\n' $(( rate < 60000 ? rate : 60000 ))
+}
+
 launch_moonlight() {
   local host=$1 profile=$2
-  local resolution fps bitrate codec
+  local resolution fps bitrate codec audio_on_host
   case "$profile" in
     lan|remote)
+      # The app passes the screen's size and a decided codec; `auto` means these when run by hand.
       resolution=$DIARCHY_STREAM_RESOLUTION
+      [[ $resolution != auto ]] || resolution=1920x1080
       fps=$DIARCHY_STREAM_FPS
-      if [[ "$profile" == lan ]]; then
-        bitrate=25000
-      else
-        bitrate=15000
-      fi
-      codec=HEVC
+      bitrate=$(stream_bitrate "$resolution" "$fps")
+      [[ $profile == lan ]] || bitrate=$(( bitrate * 60 / 100 ))
+      case $DIARCHY_STREAM_CODEC in
+        auto) codec=HEVC ;;
+        H264) codec=H.264 ;;
+        *) codec=$DIARCHY_STREAM_CODEC ;;
+      esac
       ;;
     degraded)
       resolution=1280x720
@@ -148,6 +190,9 @@ launch_moonlight() {
       ;;
     *) fail "unknown profile: $profile" ;;
   esac
+  # With audio off the host keeps playing on its own speakers and nothing is sent.
+  audio_on_host=--no-audio-on-host
+  [[ $DIARCHY_STREAM_AUDIO == 1 ]] || audio_on_host=--audio-on-host
 
   [[ -x "$MOONLIGHT_BIN" ]] || fail "Moonlight executable not found: $MOONLIGHT_BIN"
   local -a moonlight_args=(
@@ -155,12 +200,12 @@ launch_moonlight() {
     --resolution "$resolution"
     --fps "$fps"
     --bitrate "$bitrate"
-    --display-mode fullscreen
+    --display-mode "$DIARCHY_STREAM_DISPLAY"
     --absolute-mouse
     --capture-system-keys always
     --video-codec "$codec"
     --video-decoder hardware
-    --no-audio-on-host
+    "$audio_on_host"
   )
   [[ $DIARCHY_STREAM_OVERLAY == 1 ]] &&
     moonlight_args+=(--performance-overlay)
@@ -189,6 +234,9 @@ fi
 # shellcheck source=/dev/null
 source "$CONFIG_LIB"
 diarchy_config_load || fail "configuration could not be loaded"
+[[ -r $ROUTE_LIB ]] || fail "diarchy-route.sh not found next to the launcher"
+# shellcheck source=/dev/null
+source "$ROUTE_LIB"
 LAN_HOST=$DIARCHY_LAN_HOST
 TAILSCALE_HOST=$DIARCHY_TAILSCALE_HOST
 
