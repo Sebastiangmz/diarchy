@@ -249,11 +249,17 @@ class WaylandSession:
     def close(self) -> None:
         for server in self.servers.values():
             server.close()
+        # Without its socket a fake watcher exits; wait for it, so nothing writes while the directory goes.
+        for socket_path in self.root.glob("wayland-*"):
+            socket_path.unlink()
+        watchers = [int(path.name.split("-")[1]) for path in self.watchers()]
+        wait_until(lambda: not any(alive(pid) for pid in watchers), "a fake watcher stayed")
         for pid in self.pids("wl-copy.pids"):
             try:
                 os.kill(pid, 9)
             except ProcessLookupError:
                 pass
+            wait_until(lambda: not alive(pid), "a fake wl-copy stayed", timeout=10)
         self.temp.cleanup()
 
 

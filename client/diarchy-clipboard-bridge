@@ -35,6 +35,8 @@ DIARCHY_BRIDGE_ROUTE_SH=${DIARCHY_CLIPBOARD_ROUTE_SH:-"$script_dir/diarchy-route
   DIARCHY_BRIDGE_HELPER=${PASTEBOARD_BIN:-"$script_dir/diarchy-pasteboard"} \
   exec python3 -c "$python_payload" --diarchy-clipboard-bridge-runtime-v1
 
+# Never reached: the here-document keeps `bash -n` off the Python below.
+: <<'# PYTHON_MODULE_END'
 # PYTHON_MODULE_START
 """The Mac end of the clipboard link. It relays CLIP2 frames between the pasteboard helper and an SSH session to
 `diarchy-clipboard-remote`, keeps both running, and writes the connection state (connecting, on, outdated, crashed).
@@ -414,8 +416,8 @@ class Bridge:
         if self.route is not None and now - self.attempt_started > ROUTE_TIMEOUT:
             self.session_ended(None)
         self.publish()
-        self.watch_writer("helper-in", self.helper, self.helper_out, self.write_helper)
-        self.watch_writer("ssh-in", self.ssh if self.greeted else None, self.ssh_out, self.write_ssh)
+        self.watch_writer(self.helper, self.helper_out, self.write_helper)
+        self.watch_writer(self.ssh if self.greeted else None, self.ssh_out, self.write_ssh)
         deadlines = []
         if self.helper is None:
             deadlines.append(self.helper_retry_at)
@@ -429,7 +431,7 @@ class Bridge:
             if self.selector.get_map().get(key.fd) is key and not self.stopping and not self.reconnecting:
                 key.data()
 
-    def watch_writer(self, name: str, process: subprocess.Popen[bytes] | None, outbox: Outbox, write: Callable[[], None]) -> None:
+    def watch_writer(self, process: subprocess.Popen[bytes] | None, outbox: Outbox, write: Callable[[], None]) -> None:
         if process is None or process.stdin.closed:
             return
         watched = process.stdin.fileno() in self.selector.get_map()
@@ -539,6 +541,7 @@ class Bridge:
         status = route.wait()
         parts = [os.fsdecode(part) for part in bytes(self.route_output).split(b"\0") if part]
         if status != 0 or not parts:
+            emit_diagnostic(diagnostic_message("dropped:no-route", "remote"))
             self.session_ended(None)
             return
         self.route = None
@@ -662,3 +665,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
+# PYTHON_MODULE_END
