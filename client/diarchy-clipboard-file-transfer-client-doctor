@@ -17,7 +17,7 @@ PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
 EXPECTED_FILE_PORTAL_ID=dev.sebastiangmz.diarchy-file-portal
-EXPECTED_ROUTE_SHA256=8a12da8979615702ad2afbe7f1401e2f30af96d267e726408ea0647a122959c6
+EXPECTED_ROUTE_SHA256=88ba8fe5ae5178418f4f34c716e453d1b90b1aca3b44f3f7c58280ec3e2f4982
 failures=0
 
 ok() { printf '[ok] %s\n' "$1"; }

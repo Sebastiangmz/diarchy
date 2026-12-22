@@ -21,7 +21,7 @@ OTHER_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIOTHEROTHEROTHEROTHEROTHEROTHEROTHEROTHEROT
 # nc (-z -G 1 -w 1 HOST PORT) answers for the hosts in FAKE_UP; a dead host takes the whole connect limit.
 FAKE_NC = """#!/bin/sh
 case " $FAKE_UP " in *" $6 "*) exit 0 ;; esac
-sleep "$3"
+sleep "${FAKE_DEAD_SECONDS:-$3}"
 exit 1
 """
 # route -n get HOST; a host in FAKE_STUCK never gets through name lookup.
@@ -69,13 +69,14 @@ class RouteCase(unittest.TestCase):
     def pin(self, key: str = HOST_KEY) -> None:
         (self.temp / "known_hosts").write_text(f"{ALIAS} ssh-ed25519 {key}\n")
 
-    def bash(self, script: str, up: str = "", keys: str = "", stuck: str = "") -> subprocess.CompletedProcess[str]:
+    def bash(self, script: str, up: str = "", keys: str = "", stuck: str = "",
+             **extra: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("DIARCHY_")}
         env.update(
             HOME=str(self.temp), DIARCHY_CONFIG=str(self.temp / "diarchy.conf"),
             CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"), PING_BIN=str(self.temp / "ping"),
             SSH_KEYSCAN_BIN=str(self.temp / "keyscan"), FAKE_LOG=str(self.log),
-            FAKE_UP=up, FAKE_KEYS=keys, FAKE_STUCK=stuck,
+            FAKE_UP=up, FAKE_KEYS=keys, FAKE_STUCK=stuck, **extra,
         )
         return subprocess.run(
             ["/bin/bash", "-c", f"set -euo pipefail; source {ROUTE}; {script}"],
@@ -173,6 +174,16 @@ class SelectionTests(RouteCase):
         self.assertEqual(self.chosen(up=TAILSCALE), f"tailscale {TAILSCALE}")
         # One after another they would take at least 3 s of connect limits alone.
         self.assertLess(time.monotonic() - started, 3.0)
+
+    def test_probes_still_running_do_not_hold_the_callers_pipes(self) -> None:
+        # diarchy-ssh redirects the selection's stderr; reading its caller's pipes to the end must not wait for a
+        # candidate that lost.
+        self.learned("192.0.2.21")
+        started = time.monotonic()
+        result = self.bash(
+            f'select_diarchy_route auto 2>"{self.temp}/diag"; echo chosen', up=LAN, FAKE_DEAD_SECONDS="20")
+        self.assertEqual(result.stdout, "chosen\n", result.stderr)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_a_name_that_never_resolves_cannot_stall_the_choice(self) -> None:
         self.learned("gone.example.com")

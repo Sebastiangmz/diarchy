@@ -239,7 +239,9 @@ _diarchy_route_first() {
   local count=0 index status
   while [[ $# -ge 2 ]]; do
     if [[ -n "$2" ]]; then
-      _diarchy_route_probe "$1" "$2" </dev/null >/dev/null 2>&1 &
+      # A caller that redirects this function's stderr leaves bash's saved copy of its own on descriptor 10 and up; a
+      # probe still running after the choice must not hold that pipe open.
+      _diarchy_route_probe "$1" "$2" </dev/null >/dev/null 2>&1 10>&- 11>&- 12>&- &
       probes[count]=$!
       names[count]=$1
       hosts[count]=$2
