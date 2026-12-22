@@ -19,7 +19,7 @@ def is_internal(name: str) -> bool:
 def list_monitors() -> list[dict] | None:
     """Parsed `hyprctl -j monitors all`, or `None` when it cannot be run or parsed."""
     try:
-        result = common.run([common.resolve_bin("HYPRCTL_BIN", "hyprctl"), "-j", "monitors", "all"])
+        result = common.hyprctl("-j", "monitors", "all")
     except AgentError:
         return None
     if result.returncode != 0:
