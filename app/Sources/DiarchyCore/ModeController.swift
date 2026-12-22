@@ -44,6 +44,8 @@ public actor ModeController {
     private let decodesAV1: Bool
     private let sleepWhileAwake: @Sendable (Duration) async throws -> Void
     private let beforeStreamRestart: @Sendable () async -> Void
+    /// Held while a transition or a stream stop runs commands, so the shared connection is not dropped under them.
+    private let connection: ConnectionGate
 
     private var mode: Mode = .off
     private var error: String?
@@ -92,7 +94,8 @@ public actor ModeController {
         screen: @escaping @Sendable () async -> ScreenFacts? = { nil },
         decodesAV1: Bool = false,
         sleepWhileAwake: @escaping @Sendable (Duration) async throws -> Void = awakeSleep,
-        beforeStreamRestart: @escaping @Sendable () async -> Void = {}
+        beforeStreamRestart: @escaping @Sendable () async -> Void = {},
+        connection: ConnectionGate = ConnectionGate()
     ) {
         self.paths = paths
         self.runner = runner
@@ -106,6 +109,7 @@ public actor ModeController {
         self.decodesAV1 = decodesAV1
         self.sleepWhileAwake = sleepWhileAwake
         self.beforeStreamRestart = beforeStreamRestart
+        self.connection = connection
     }
 
     public var snapshot: ModeSnapshot { ModeSnapshot(mode: mode, error: error) }
@@ -171,12 +175,14 @@ public actor ModeController {
             return snapshot
         }
         begin()
+        await connection.hold()
         let outcome: Outcome
         switch target {
         case .off: outcome = await goOff(from: from)
         case .kvm: outcome = await goKVM(from: from)
         case .streaming: outcome = await goStreaming(from: from)
         }
+        await connection.release()
         return finish(outcome)
     }
 
@@ -222,10 +228,15 @@ public actor ModeController {
         while mode == .transitioning { _ = await waitUntilIdle() }
         guard mode == .kvm else { return snapshot }
         begin()
+        await connection.hold()
+        let outcome: Outcome
         if let failure = await runChecked("diarchy-kvm", ["off"]) {
-            return finish(Outcome(mode: .kvm, error: failure))
+            outcome = Outcome(mode: .kvm, error: failure)
+        } else {
+            outcome = await turnKVMOn()
         }
-        return finish(await turnKVMOn())
+        await connection.release()
+        return finish(outcome)
     }
 
     /// `diarchy-host kvm start`, then `turnKVMOn`.
@@ -343,7 +354,10 @@ public actor ModeController {
         guard sleptGeneration == ended else { return true }
         sleptGeneration = nil
         begin()
-        finish(await startStreaming())
+        await connection.hold()
+        let outcome = await startStreaming()
+        await connection.release()
+        finish(outcome)
         return true
     }
 
@@ -417,14 +431,17 @@ public actor ModeController {
     /// `nil` when `diarchy-host stream stop` succeeded, else the message to show. A failure leaves a pending stop
     /// that a later refresh (or choosing Off) retries; a success clears it.
     private func streamStopFailure() async -> String? {
+        await connection.hold()
+        let failure: String?
         do throws(HostAgentError) {
             try await agent.streamStop()
-            pendingStop = false
-            return nil
+            failure = nil
         } catch {
-            pendingStop = true
-            return error.userMessage
+            failure = error.userMessage
         }
+        await connection.release()
+        pendingStop = failure != nil
+        return failure
     }
 
     /// Launch cleanup: SIGTERM to a `diarchy-stream` or Moonlight that an earlier run of the app left behind (this

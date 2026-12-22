@@ -98,17 +98,19 @@ final class AppModel {
         // Its changes arrive through a stream, so they are applied in order.
         let (changes, continuation) = AsyncStream.makeStream(of: ModeSnapshot.self)
         let (recoveries, recovered) = AsyncStream.makeStream(of: ConnectionRecovery.self)
-        let monitor = ConnectionMonitor(paths: paths, runner: runner, onRecovery: { recovered.yield($0) })
+        let connection = ConnectionGate()
+        let monitor = ConnectionMonitor(
+            paths: paths, runner: runner, onRecovery: { recovered.yield($0) }, connection: connection)
         let controller = ModeController(
             paths: paths, runner: runner, agent: HostAgentClient(runner: runner, paths: paths),
             onChange: { continuation.yield($0) },
             windowActivator: MoonlightWindowActivator(
                 runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }),
             screen: { await MacHardware.screenFacts() }, decodesAV1: MacHardware.decodesAV1,
-            beforeStreamRestart: { await monitor.settled() })
+            beforeStreamRestart: { await monitor.settled() }, connection: connection)
         backend = Backend(
             paths: paths, store: ConfigStore(url: paths.configURL), runner: runner, controller: controller,
-            link: LinkController(paths: paths, runner: runner), monitor: monitor)
+            link: LinkController(paths: paths, runner: runner), monitor: monitor, connection: connection)
         let events = SystemEvents()
         systemEvents = events
         Task {
@@ -713,6 +715,8 @@ private struct Backend: Sendable {
     let controller: ModeController
     let link: LinkController
     let monitor: ConnectionMonitor
+    /// Held by installs and pairings, whose commands a drop of the shared connection would cut.
+    let connection: ConnectionGate
 
     private static let localTimeout: TimeInterval = 20
 
@@ -799,39 +803,49 @@ private struct Backend: Sendable {
     func installMac(
         includeStreaming: Bool, onLine: @escaping @Sendable (String) -> Void
     ) async -> InstallerError? {
-        do throws(InstallerError) {
-            try await Installer(paths: paths, runner: runner).installMac(includeStreaming: includeStreaming, onLine: onLine)
-            return nil
-        } catch {
-            return error
+        await connection.holding {
+            do throws(InstallerError) {
+                try await Installer(paths: paths, runner: runner)
+                    .installMac(includeStreaming: includeStreaming, onLine: onLine)
+                return nil
+            } catch {
+                return error
+            }
         }
     }
 
     func installHost(withStreaming: Bool, onLine: @escaping @Sendable (String) -> Void) async -> InstallerError? {
-        do throws(InstallerError) {
-            try await Installer(paths: paths, runner: runner).installHost(withStreaming: withStreaming, onLine: onLine)
-            return nil
-        } catch {
-            return error
+        await connection.holding {
+            do throws(InstallerError) {
+                try await Installer(paths: paths, runner: runner)
+                    .installHost(withStreaming: withStreaming, onLine: onLine)
+                return nil
+            } catch {
+                return error
+            }
         }
     }
 
     var hostKeyTrust: HostKeyTrust { HostKeyTrust(paths: paths, runner: runner) }
 
     func pair() async -> Result<DiarchyConfig, PairingError> {
-        do throws(PairingError) {
-            return .success(try await Pairing(paths: paths, store: store, runner: runner, agent: agent).pair())
-        } catch {
-            return .failure(error)
+        await connection.holding {
+            do throws(PairingError) {
+                return .success(try await Pairing(paths: paths, store: store, runner: runner, agent: agent).pair())
+            } catch {
+                return .failure(error)
+            }
         }
     }
 
     func pairMoonlight(streamAlreadyRunning: Bool) async -> Result<MoonlightPairingOutcome, MoonlightPairingError> {
         let pairing = MoonlightPairing(paths: paths, runner: runner, agent: agent)
-        do throws(MoonlightPairingError) {
-            return .success(try await pairing.pair(hostStreamAlreadyRunning: streamAlreadyRunning))
-        } catch {
-            return .failure(error)
+        return await connection.holding {
+            do throws(MoonlightPairingError) {
+                return .success(try await pairing.pair(hostStreamAlreadyRunning: streamAlreadyRunning))
+            } catch {
+                return .failure(error)
+            }
         }
     }
 

@@ -21,7 +21,8 @@ public struct ConnectionRecovery: Equatable, Sendable {
 /// The host can also get a new address with no event on this Mac, so `refreshAddresses` learns them on its own.
 ///
 /// Only one repair or learning runs at a time; events that arrive meanwhile run the repair afterwards. New addresses
-/// are rendered into the Lan Mouse configuration and the link reconnects to them.
+/// are rendered into the Lan Mouse configuration; a rendering that fails is tried again at the next learning. The
+/// shared connection is dropped and the link reconnected to them once no operation holds the connection.
 public actor ConnectionMonitor {
     private let paths: Paths
     private let runner: any CommandRunner
@@ -29,6 +30,7 @@ public actor ConnectionMonitor {
     private let sleep: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> ContinuousClock.Instant
     private let onRecovery: @Sendable (ConnectionRecovery) -> Void
+    private let connection: ConnectionGate
 
     private var events = 0
     /// The events the newest repair covers.
@@ -37,6 +39,11 @@ public actor ConnectionMonitor {
     private var networkPath: String?
     /// When the addresses were last learned successfully.
     private var learnedAt: ContinuousClock.Instant?
+    /// The Lan Mouse configuration does not hold the newest addresses yet.
+    private var renderDue = false
+    /// The shared connection and the link still use the previous addresses.
+    private var relinkDue = false
+    private var relinking: Task<Void, Never>?
 
     private static let quiet: Duration = .seconds(2)
     private static let localTimeout: TimeInterval = 20
@@ -50,7 +57,8 @@ public actor ConnectionMonitor {
         isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = systemSleep,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
-        onRecovery: @escaping @Sendable (ConnectionRecovery) -> Void = { _ in }
+        onRecovery: @escaping @Sendable (ConnectionRecovery) -> Void = { _ in },
+        connection: ConnectionGate = ConnectionGate()
     ) {
         self.paths = paths
         self.runner = runner
@@ -58,6 +66,7 @@ public actor ConnectionMonitor {
         self.sleep = sleep
         self.now = now
         self.onRecovery = onRecovery
+        self.connection = connection
     }
 
     public func didWake() { schedule() }
@@ -83,8 +92,10 @@ public actor ConnectionMonitor {
         }
     }
 
-    /// Returns once no repair or learning is pending or running.
-    public func settled() async { await work?.value }
+    /// Returns once no repair, learning or reconnect is pending or running.
+    public func settled() async {
+        while let task = work ?? relinking { await task.value }
+    }
 
     private func schedule() {
         events += 1
@@ -111,19 +122,39 @@ public actor ConnectionMonitor {
     /// `diarchy-lan-learn`; when the addresses changed, renders the Lan Mouse configuration and moves the link to
     /// them.
     private func learn() async -> ConnectionRecovery {
-        var recovery = ConnectionRecovery(addressesChanged: false)
-        guard let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout), learned.succeeded else {
-            return recovery
+        var changed = false
+        if let learned = await run("diarchy-lan-learn", timeout: Self.learnTimeout), learned.succeeded {
+            learnedAt = now()
+            changed = learned.stdout.split(whereSeparator: \.isNewline).contains("changed=1")
         }
-        learnedAt = now()
-        guard learned.stdout.split(whereSeparator: \.isNewline).contains("changed=1") else { return recovery }
-        if let rendered = await run("diarchy-kvm-configure") {
+        if changed { renderDue = true }
+        var recovery = ConnectionRecovery(addressesChanged: false)
+        if renderDue, let rendered = await run("diarchy-kvm-configure") {
+            renderDue = !rendered.succeeded
             recovery.addressesChanged = rendered.succeeded
             if !rendered.succeeded { recovery.error = rendered.firstErrorLine }
         }
-        // The link may be connected over Tailscale; its new connection takes the LAN.
-        _ = await run("diarchy-link", ["reconnect"])
+        if changed { relinkWhenIdle() }
         return recovery
+    }
+
+    /// The shared connection and the link may run over Tailscale, and the menu's own polling would keep them there:
+    /// new ones take the LAN. Not under a running operation, and without holding back repairs while it waits.
+    private func relinkWhenIdle() {
+        relinkDue = true
+        guard relinking == nil else { return }
+        relinking = Task {
+            while relinkDue {
+                await connection.drop { await self.dropSharedConnection() }
+                _ = await run("diarchy-link", ["reconnect"])
+            }
+            relinking = nil
+        }
+    }
+
+    private func dropSharedConnection() async {
+        relinkDue = false  // every change learned until now is served by this drop
+        _ = await run("diarchy-ssh", ["--reset"])
     }
 
     /// `nil` when the script is not installed or could not run to its end.

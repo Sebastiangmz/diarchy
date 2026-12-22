@@ -29,6 +29,7 @@ private struct Rig {
     let clock = ManualClock()
     let reported = Reported()
     let recoveries: AsyncStream<ConnectionRecovery>
+    let connection = ConnectionGate()
     let monitor: ConnectionMonitor
 
     init(
@@ -51,7 +52,7 @@ private struct Rig {
             onRecovery: {
                 reported.append($0)
                 continuation.yield($0)
-            })
+            }, connection: connection)
     }
 
     /// Ends the next debounce sleep and returns how long it was.
@@ -75,6 +76,8 @@ private struct Rig {
 }
 
 private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-lan-learn"]
+/// What moves the shared connection and the link to new addresses.
+private let relink = ["diarchy-ssh --reset", "diarchy-link reconnect"]
 
 @Suite(.timeLimit(.minutes(1))) struct ConnectionMonitorTests {
     @Test func aWakeResetsTheConnectionReconnectsTheLinkAndLearnsAddresses() async {
@@ -90,7 +93,8 @@ private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-
         await rig.monitor.didWake()
         await rig.endNap()
         #expect(await rig.nextRecovery() == ConnectionRecovery(addressesChanged: true))
-        #expect(rig.runner.labels == repair + ["diarchy-kvm-configure", "diarchy-link reconnect"])
+        await rig.monitor.settled()
+        #expect(rig.runner.labels == repair + ["diarchy-kvm-configure"] + relink)
     }
 
     @Test func aHostThatIsAwayIsNotAnError() async {
@@ -173,8 +177,57 @@ private let repair = ["diarchy-ssh --reset", "diarchy-link reconnect", "diarchy-
     @Test func addressesLearnedOnTheirOwnAreRenderedAndTheLinkMovesToThem() async {
         let rig = Rig(learn: ok("changed=1\n"))
         await rig.learn()
-        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-kvm-configure", "diarchy-link reconnect"])
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-kvm-configure"] + relink)
         #expect(rig.reported.all == [ConnectionRecovery(addressesChanged: true)])
+    }
+
+    @Test func theConnectionIsNotDroppedUnderARunningOperation() async {
+        let rig = Rig(learn: ok("changed=1\n"))
+        let parked = OneShot()
+        await rig.connection.observeWaiting { parked.fire() }
+        await rig.connection.hold()
+        await rig.monitor.refreshAddresses()
+        await parked.wait()
+        // What was learned is reported at once; only the connection waits.
+        #expect(rig.reported.all == [ConnectionRecovery(addressesChanged: true)])
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-kvm-configure"])
+        await rig.connection.release()
+        await rig.monitor.settled()
+        #expect(rig.runner.labels == ["diarchy-lan-learn", "diarchy-kvm-configure"] + relink)
+    }
+
+    @Test func aWaitingReconnectDoesNotHoldBackARepair() async {
+        let rig = Rig(learn: ok("changed=1\n"))
+        let parked = OneShot()
+        await rig.connection.observeWaiting { parked.fire() }
+        await rig.connection.hold()
+        await rig.monitor.refreshAddresses()
+        await parked.wait()
+        await rig.monitor.didWake()
+        await rig.endNap()
+        _ = await rig.nextRecovery()  // the learning's
+        _ = await rig.nextRecovery()  // the repair's
+        let learned = ["diarchy-lan-learn", "diarchy-kvm-configure"]
+        #expect(rig.runner.labels == learned + repair + ["diarchy-kvm-configure"])
+        await rig.connection.release()
+        await rig.monitor.settled()
+        // Both changes are served by one reset and reconnect.
+        #expect(rig.runner.labels == learned + repair + ["diarchy-kvm-configure"] + relink)
+    }
+
+    @Test(arguments: [ok("changed=0\n"), ok(stderr: "diarchy-lan-learn: could not ask the host\n", exit: 1)])
+    func aFailedRenderingIsTriedAgainAtTheNextLearning(nextLearning: Result<CommandResult, CommandError>) async {
+        let rig = Rig(learn: ok("changed=1\n"), configure: ok(stderr: "diarchy-kvm-configure: boom\n", exit: 1))
+        await rig.learn()
+        rig.runner.fake.clearRules()
+        rig.runner.fake.when("diarchy-lan-learn", [], return: nextLearning)
+        rig.runner.fake.when("diarchy-kvm-configure", [], return: ok())
+        rig.clock.advance(by: .seconds(601))
+        await rig.learn()
+        #expect(rig.reported.all.last == ConnectionRecovery(addressesChanged: true))
+        rig.clock.advance(by: .seconds(601))
+        await rig.learn()
+        #expect(rig.runner.labels.filter { $0 == "diarchy-kvm-configure" }.count == 2)
     }
 
     @Test func addressesAreLearnedAgainOnceTheyAreMoreThanTenMinutesOld() async {
