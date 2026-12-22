@@ -39,13 +39,15 @@ cd ~/.local/bin && rm -f \
   diarchy-clipboard-bridge diarchy-clipboard-file-transfer-client-doctor diarchy-client-doctor \
   diarchy-config.sh diarchy-file diarchy-file-portal-receiver diarchy-file-portal-send \
   diarchy-kvm diarchy-kvm-accessibility-check diarchy-kvm-client-doctor diarchy-kvm-configure \
-  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream
+  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream \
+  diarchy-lan-learn diarchy-terminal
 ```
 
 ### Configuration and data
 
 ```sh
-# Diarchy configuration (diarchy.conf) and the pinned SSH host key (known_hosts)
+# Diarchy configuration (diarchy.conf), the pinned SSH host key (known_hosts), the learned LAN addresses
+# (lan-hosts) and the shared SSH connection (run/)
 rm -rf ~/.config/diarchy
 # Lan Mouse configuration and certificate (upstream files, also rendered by Diarchy)
 rm -rf ~/.config/lan-mouse
