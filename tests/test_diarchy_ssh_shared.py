@@ -90,7 +90,11 @@ exit 1
 """
 FAKE_ROUTE = "#!/bin/sh\ncase \"$3\" in 100.*) echo '  interface: utun4' ;; *) echo '  interface: en0' ;; esac\n"
 FAKE_PING = "#!/bin/sh\nexit 0\n"
-FAKE_KEYSCAN = f'#!/bin/sh\nfor host; do :; done\necho "$host ssh-ed25519 {KEY}"\n'
+FAKE_KEYSCAN = f"""#!/bin/sh
+for host; do :; done
+echo "$host" >>"$FAKE_PROBES"
+case " $FAKE_UP " in *" $host "*) echo "$host ssh-ed25519 {KEY}" ;; *) exit 1 ;; esac
+"""
 
 
 class SharedConnectionCase(unittest.TestCase):

@@ -128,7 +128,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         # The LAN host answers the route's identity check with the pinned key.
         self.ssh_keyscan = self._write_executable(
             "ssh-keyscan",
-            "#!/bin/sh\nfor host; do :; done\n"
+            "#!/bin/sh\n[ \"${FAKE_ROUTE_DOWN:-0}\" = 1 ] && exit 1\nfor host; do :; done\n"
             "echo \"$host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n",
         )
         self.uname = self._write_executable(

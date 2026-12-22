@@ -41,7 +41,8 @@ class TerminalTests(unittest.TestCase):
 
     def run_terminal(self, *args: str, up: bool = True) -> subprocess.CompletedProcess[str]:
         if not up:
-            self.tool(self.temp, "nc", "#!/bin/sh\nexit 1\n")
+            for name in ("nc", "keyscan"):
+                self.tool(self.temp, name, "#!/bin/sh\nexit 1\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("DIARCHY_")}
         env.update(
             HOME=str(self.temp), TMPDIR=str(self.temp), DIARCHY_CONFIG=str(self.temp / "diarchy.conf"),
