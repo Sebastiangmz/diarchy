@@ -31,6 +31,8 @@ struct HostPanelView: View {
             if presented { terminalError = nil }
             panel.setVisible(presented)
         }
+        // The view also goes away when the configuration does, with the menu still open.
+        .onDisappear { panel.setVisible(false) }
     }
 
     private var heading: some View {
