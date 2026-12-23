@@ -1,4 +1,5 @@
 import AppKit
+import DiarchyCore
 import DiarchyWindowsCore
 import SwiftUI
 
@@ -313,7 +314,9 @@ struct OverviewView: View {
                     missing("Screen Recording is off: Mac windows show no picture.", ask: Permissions.askToRecordScreen)
                 }
                 if !model.canControl {
-                    missing("Accessibility is off: a click only brings the app forward.", ask: Permissions.askToControl)
+                    missing(
+                        "\(ControlPermission.current.page) is off: a click only brings the app forward.",
+                        ask: Permissions.askToControl)
                 }
             }
         }

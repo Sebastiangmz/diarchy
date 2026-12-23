@@ -22,18 +22,20 @@ extension Computer {
 /// The permissions of the Mac windows. Asking adds Diarchy to the list in System Settings.
 @MainActor
 enum Permissions {
-    /// macOS shows its own question for this one only the first time, so the page is opened as well.
     static func askToRecordScreen() {
         CGRequestScreenCaptureAccess()
-        guard let page = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else {
-            return
-        }
-        NSWorkspace.shared.open(page)
+        open("Privacy_ScreenCapture")
     }
 
-    /// The question of macOS has a button to the right page.
     static func askToControl() {
         // The value of `kAXTrustedCheckOptionPrompt`, a global variable that Swift 6 does not let us read.
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        open("Privacy_Accessibility")
+    }
+
+    /// macOS shows its own question only the first time, or never, so the page is opened as well.
+    private static func open(_ page: String) {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)") else { return }
+        NSWorkspace.shared.open(url)
     }
 }

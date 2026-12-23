@@ -41,6 +41,7 @@ final class InputTarget: @unchecked Sendable {
     private let application: AXWindows
     private let repeatDelay: TimeInterval
     private let repeatInterval: TimeInterval
+    private let willRaise: @Sendable () -> Void
     private var keyboard: MacKeyTranslator
     private var clicks: ClickCounter
     private var scroll = ScrollTranslator()
@@ -58,7 +59,8 @@ final class InputTarget: @unchecked Sendable {
 
     init(
         shared: InputQueue, media: any MediaChannel, window: CGWindowID, pid: pid_t, terminal: Bool, iso: Bool,
-        repeatDelay: TimeInterval, repeatInterval: TimeInterval, doubleClickInterval: TimeInterval
+        repeatDelay: TimeInterval, repeatInterval: TimeInterval, doubleClickInterval: TimeInterval,
+        willRaise: @escaping @Sendable () -> Void
     ) {
         self.shared = shared
         self.media = media
@@ -67,6 +69,7 @@ final class InputTarget: @unchecked Sendable {
         application = AXWindows(pid: pid)
         self.repeatDelay = repeatDelay
         self.repeatInterval = repeatInterval
+        self.willRaise = willRaise
         keyboard = MacKeyTranslator(terminal: terminal, iso: iso)
         clicks = ClickCounter(interval: doubleClickInterval)
     }
@@ -289,6 +292,7 @@ final class InputTarget: @unchecked Sendable {
     }
 
     private func raise() {
+        willRaise()
         application.activate(window)
         let deadline = ContinuousClock.now + .milliseconds(300)
         while application.answers, !(application.isFrontmost && application.focusedWindow == window),

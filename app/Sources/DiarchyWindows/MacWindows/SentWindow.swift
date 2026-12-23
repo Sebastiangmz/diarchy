@@ -19,6 +19,8 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private let input: InputTarget
     private let application: AXWindows
     private let filter: SCContentFilter
+    /// The Host began to show the window, or lost it with the connection.
+    private let hostShows: @Sendable (Bool) -> Void
     private let ended: @Sendable (SentWindow) -> Void
     /// What `S` says, with the latest title and size of the window.
     private var request: ShowRequest
@@ -33,6 +35,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// Pixels the Host can show; zero until it says.
     private var viewSize = CGSize.zero
     private var stream: UInt32?
+    private var isShown = false
     /// Which stream a message or an encoded picture belongs to.
     private var opening = 0
     private var generation = 0
@@ -47,7 +50,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     init(
         window: MacWindow, filter: SCContentFilter, scale: Int, media: any MediaChannel, inputQueue: InputQueue,
-        input: InputTarget, ended: @escaping @Sendable (SentWindow) -> Void
+        input: InputTarget, hostShows: @escaping @Sendable (Bool) -> Void, ended: @escaping @Sendable (SentWindow) -> Void
     ) {
         id = window.id
         self.filter = filter
@@ -55,6 +58,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         self.inputQueue = inputQueue
         self.input = input
         application = AXWindows(pid: window.pid)
+        self.hostShows = hostShows
         self.ended = ended
         request = ShowRequest(
             title: window.title.isEmpty ? window.app : window.title, app: window.app, appID: window.bundleID,
@@ -134,6 +138,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         switch message {
         case .acknowledge(let sequence):
             settle(.success(()))
+            tell(shown: true)
             deliver(flow.acknowledge(sequence))
         case .keyFrameRequest:
             deliver(flow.wantKeyFrame())
@@ -142,6 +147,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             reconfigure()
         case .close(let reason):
             stream = nil
+            tell(shown: false)
             let lost = reason == "disconnected"
             let text = lost ? "The connection to the host was lost." : "The host could not show the window: \(reason)"
             settle(.failure(HostRequestError(code: lost ? "disconnected" : "internal", message: text)))
@@ -150,6 +156,12 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         default:
             break
         }
+    }
+
+    private func tell(shown: Bool) {
+        guard shown != isShown else { return }
+        isShown = shown
+        hostShows(shown)
     }
 
     // MARK: - Pictures

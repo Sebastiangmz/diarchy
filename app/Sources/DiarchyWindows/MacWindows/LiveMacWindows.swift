@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import DiarchyCore
 import DiarchyWindowsCore
 import Observation
 @preconcurrency import ScreenCaptureKit
@@ -17,6 +18,7 @@ final class LiveMacWindows: MacWindowSource {
     @ObservationIgnored private let media: any MediaChannel
     @ObservationIgnored private let inputQueue = InputQueue()
     @ObservationIgnored private var sending: [CGWindowID: SentWindow] = [:]
+    @ObservationIgnored private var covers: [CGWindowID: WindowCover] = [:]
     /// The sent windows as last listed: they stay listed while they are on another Space.
     @ObservationIgnored private var sentWindows: [CGWindowID: MacWindow] = [:]
 
@@ -87,7 +89,16 @@ final class LiveMacWindows: MacWindowSource {
                 code: "usage", message: "Allow Diarchy under Screen & System Audio Recording in System Settings.")
         }
         guard AXIsProcessTrusted() else {
-            throw HostRequestError(code: "usage", message: "Allow Diarchy under Accessibility in System Settings.")
+            let permission = ControlPermission.current
+            throw HostRequestError(
+                code: "usage", message: "System Settings › \(permission.page): \(permission.steps)")
+        }
+        // Since 27.3 a program can be trusted for chosen applications only, and then macOS drops every event it posts.
+        guard CGPreflightPostEventAccess() else {
+            throw HostRequestError(
+                code: "usage",
+                message: "Diarchy may control chosen apps only. Remove it under \(ControlPermission.current.page), "
+                    + "then add it again with Bypass System Protections.")
         }
         guard InputTarget.isSupported else {
             throw HostRequestError(
@@ -109,10 +120,14 @@ final class LiveMacWindows: MacWindowSource {
         let input = InputTarget(
             shared: inputQueue, media: media, window: id, pid: window.pid, terminal: window.terminal,
             iso: KBGetLayoutType(Int16(LMGetKbdType())) == UInt32(kKeyboardISO), repeatDelay: NSEvent.keyRepeatDelay,
-            repeatInterval: NSEvent.keyRepeatInterval, doubleClickInterval: NSEvent.doubleClickInterval)
+            repeatInterval: NSEvent.keyRepeatInterval, doubleClickInterval: NSEvent.doubleClickInterval
+        ) { [weak self] in
+            Self.onMain { self?.covers[id]?.hostRaises() }
+        }
         let sent = SentWindow(
             window: window, filter: SCContentFilter(desktopIndependentWindow: shareable), scale: scale, media: media,
-            inputQueue: inputQueue, input: input
+            inputQueue: inputQueue, input: input,
+            hostShows: { [weak self] shows in Self.onMain { self?.covers[id]?.host(shows: shows) } }
         ) { [weak self] ended in
             Task { @MainActor in self?.forget(ended) }
         }
@@ -127,6 +142,10 @@ final class LiveMacWindows: MacWindowSource {
         guard sending[id] === sent else { return }
         window.sent = true
         sentWindows[id] = window
+        covers[id] = WindowCover(over: window) { [weak self] in
+            self?.stopSending(id)
+            self?.activate(id)
+        }
         list()
     }
 
@@ -145,7 +164,13 @@ final class LiveMacWindows: MacWindowSource {
         guard sending[sent.id] === sent else { return }
         sending[sent.id] = nil
         sentWindows[sent.id] = nil
+        covers.removeValue(forKey: sent.id)?.close()
         list()
+    }
+
+    /// In the order of the calls.
+    private nonisolated static func onMain(_ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated(work) }
     }
 
     private func list() {

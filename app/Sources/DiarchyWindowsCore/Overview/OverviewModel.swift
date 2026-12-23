@@ -351,7 +351,8 @@ public final class OverviewModel {
             guard let self, isOpen, asked == visit else { return }
             // macOS lets only a trusted process move the pointer.
             guard mac.canControl else {
-                problems[.host(address)] = "Focused on the host. Allow Accessibility to move the pointer there."
+                problems[.host(address)] = 
+                    "Focused on the host. Allow Diarchy under \(ControlPermission.current.page) to move the pointer there."
                 return
             }
             dismiss()

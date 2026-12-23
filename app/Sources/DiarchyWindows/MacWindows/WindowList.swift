@@ -31,6 +31,11 @@ enum WindowList {
         return ids.filter { $0 != window }.compactMap(entry(of:)).filter(\.onscreen)
     }
 
+    /// Every window over this one, front to back.
+    static func inFront(of window: CGWindowID) -> [WindowRecord] {
+        records(CGWindowListCopyWindowInfo(.optionOnScreenAboveWindow, window))
+    }
+
     /// Also a window that is off the screen; `nil` once it is destroyed.
     static func entry(of window: CGWindowID) -> WindowRecord? {
         // The array holds the identifiers themselves, not objects.

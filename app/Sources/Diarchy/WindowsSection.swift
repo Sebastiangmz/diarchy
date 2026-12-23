@@ -37,9 +37,10 @@ struct WindowsSection: View {
                 }
             }
             if !status.canControl {
+                let control = ControlPermission.current
                 permission(
-                    "Accessibility is off, so the host cannot click or type in windows of this Mac. Allow Diarchy.",
-                    button: "Allow Accessibility…"
+                    "\(control.page) is off, so the host cannot click or type in windows of this Mac. \(control.steps)",
+                    button: "Open \(control.page)…"
                 ) {
                     // The value of `kAXTrustedCheckOptionPrompt`, which Swift 6 does not let us read.
                     AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)

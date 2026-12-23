@@ -1,4 +1,5 @@
 import CoreGraphics
+import DiarchyCore
 import DiarchyWindowsCore
 import Foundation
 import Testing
@@ -208,7 +209,7 @@ struct OverviewModelTests {
         await scene.settle()
         #expect(scene.session.calls.filter { $0.hasPrefix("jump") } == ["jump a"])
         #expect(scene.pointer.crossings.isEmpty && scene.dismissals == 0)
-        #expect(scene.model.problem(with: .host("a"))?.contains("Allow Accessibility") == true)
+        #expect(scene.model.problem(with: .host("a"))?.contains(ControlPermission.current.page) == true)
     }
 
     @Test func closingThePanelBeforeTheHostAnswersLeavesThePointer() async {
