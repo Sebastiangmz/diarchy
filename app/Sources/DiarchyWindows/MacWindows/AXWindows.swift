@@ -38,11 +38,10 @@ struct AXWindows {
         return (true, value(of: element, kAXMinimizedAttribute) as? Bool == true)
     }
 
-    /// Active and with this window as the one that gets the keys.
-    func hasKeyboard(_ window: CGWindowID) -> Bool {
-        guard isFrontmost, let focused = value(of: application, kAXFocusedWindowAttribute) else { return false }
+    /// The window that gets the application's keys.
+    var focusedWindow: CGWindowID? {
         // The attribute is documented to hold an element.
-        return Self.id(of: focused as! AXUIElement) == window
+        value(of: application, kAXFocusedWindowAttribute).flatMap { Self.id(of: $0 as! AXUIElement) }
     }
 
     func activate(_ window: CGWindowID) {

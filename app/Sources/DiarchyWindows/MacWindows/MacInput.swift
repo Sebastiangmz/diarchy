@@ -223,7 +223,7 @@ final class InputTarget: @unchecked Sendable {
 
     private func post(_ keys: [MacKey]) {
         // Presses are dropped when the window cannot take them; releases always go.
-        let ready = !keys.contains(where: \.pressed) || activate()
+        let ready = !keys.contains(where: \.pressed) || activate() && takeKeyboard()
         for key in keys where ready || !key.pressed {
             guard let event = CGEvent(keyboardEventSource: shared.source, virtualKey: key.keyCode, keyDown: key.pressed)
             else { continue }
@@ -253,12 +253,33 @@ final class InputTarget: @unchecked Sendable {
     /// not on the screen: what is typed then would reach another window of the application.
     private func activate() -> Bool {
         if shared.activated != window || !application.isFrontmost {
-            application.activate(window)
-            let deadline = ContinuousClock.now + .milliseconds(300)
-            while !application.hasKeyboard(window), ContinuousClock.now < deadline { usleep(5_000) }
+            raise()
             shared.activated = window
         }
         return entry()?.onscreen == true
+    }
+
+    private func raise() {
+        application.activate(window)
+        let deadline = ContinuousClock.now + .milliseconds(300)
+        while !(application.isFrontmost && application.focusedWindow == window), ContinuousClock.now < deadline {
+            usleep(5_000)
+        }
+    }
+
+    /// Keys never go into a window the Host does not see: another window of the application (a new document, an alert)
+    /// gets them only if it is in the picture. False when such a window will not let go of the keyboard.
+    private func takeKeyboard() -> Bool {
+        if !typingElsewhere() { return true }
+        raise()
+        return !typingElsewhere()
+    }
+
+    /// Sheets and popovers are not listed as windows of their own, and child windows are attached: those are in the picture.
+    private func typingElsewhere() -> Bool {
+        guard let focused = application.focusedWindow, focused != window, application.presence(of: focused).listed == true
+        else { return false }
+        return !WindowList.attached(to: window).contains { $0.id == focused }
     }
 
     private func entry() -> WindowRecord? { WindowList.entry(of: window) }
