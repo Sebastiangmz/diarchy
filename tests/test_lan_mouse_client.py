@@ -125,7 +125,7 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         )
         codesign.write_text("#!/usr/bin/env bash\nexit 0\n")
         xattr.write_text("#!/usr/bin/env bash\nexit 0\n")
-        open_bin.write_text("#!/usr/bin/env bash\nexit 0\n")
+        open_bin.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >\"$0.argv\"\n")
         for executable in (curl, shasum, ditto, codesign, xattr, open_bin):
             executable.chmod(0o755)
 
@@ -211,6 +211,11 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         applications = home / "Applications"
         self.assertTrue((applications / "Lan Mouse.app" / "Contents" / "MacOS" / "lan-mouse").exists())
         self.assertEqual([path.name for path in applications.glob(".Lan Mouse.app.*")], [])
+        # An upgrade starts Lan Mouse without its window.
+        self.assertEqual(
+            (home.parent / "tools" / "open.argv").read_text().splitlines(),
+            ["-gj", str(applications / "Lan Mouse.app"), "--args", "daemon"],
+        )
 
     def test_sec33_unset_tmpdir_uses_user_cache_not_tmp(self) -> None:
         home, environment = self.make_environment()
@@ -248,6 +253,7 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         self.assertIn(NOT_CONFIGURED, result.stdout)
 
         app = home / "Applications" / "Lan Mouse.app"
+        self.assertEqual((home.parent / "tools" / "open.argv").read_text().splitlines(), ["-gj", str(app)])
         self.assertTrue((app / "Contents" / "MacOS" / "lan-mouse").is_file())
         self.assertFalse((home / "Applications" / "Diarchy KVM.app").exists())
         for command in INSTALLED_COMMANDS:
