@@ -15,6 +15,7 @@ final class Helper {
     private var lastStatus: WindowsHelperStatus?
     private var suspendedFor: String?
     private var shortcutProblem = ""
+    private var retry: Timer?
     private var stopping = false
 
     init(commands: HostCommands) {
@@ -27,18 +28,38 @@ final class Helper {
     func start() {
         // A regular application only while it has windows: then it is in the Dock and in Command-Tab.
         hostWindows.onChange = { count in NSApp.setActivationPolicy(count > 0 ? .regular : .accessory) }
-        do throws(HotKeyError) {
-            try HotKey.register { [overview] in overview.toggle() }
-        } catch {
-            shortcutProblem = error.message
-        }
+        registerShortcut()
         followStatus()
         followTheMac()
         readCommands()
-        // Permissions change in System Settings without an event.
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reportStatus() }
+    }
+
+    private func registerShortcut() {
+        do throws(HotKeyError) {
+            try HotKey.register { [overview] in overview.toggle() }
+            shortcutProblem = ""
+        } catch {
+            shortcutProblem = error.message
         }
+    }
+
+    /// A permission is granted, and a shortcut given up by another program, without an event: looks again while one is missing.
+    private func lookAgain(while missing: Bool) {
+        guard missing else {
+            retry?.invalidate()
+            retry = nil
+            return
+        }
+        guard retry == nil else { return }
+        retry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookNow() }
+        }
+    }
+
+    private func lookNow() {
+        macWindows.readPermissions()
+        if !shortcutProblem.isEmpty { registerShortcut() }
+        reportStatus()
     }
 
     private func readCommands() {
@@ -115,6 +136,7 @@ final class Helper {
 
     private func reportStatus() {
         let status = status
+        lookAgain(while: !status.canRecordScreen || !status.canControl || !status.shortcutProblem.isEmpty)
         guard status != lastStatus else { return }
         lastStatus = status
         guard var line = try? JSONEncoder().encode(status) else { return }
@@ -131,8 +153,10 @@ final class Helper {
             case .suspended: (.suspended, suspendedFor ?? "Streaming is running.")
             case .unavailable(let reason): (.unavailable, reason)
             }
+        // A window can be on the canvas without a window here: when taking or giving it back failed half way.
+        let taken = Set(hostWindows.presented).union(session.windows.lazy.filter(\.taken).map(\.address))
         return WindowsHelperStatus(
-            state: state, message: message, taken: hostWindows.presented.count, sent: macWindows.windows.count(where: \.sent),
+            state: state, message: message, taken: taken.count, sent: macWindows.windows.count(where: \.sent),
             canRecordScreen: macWindows.canRecordScreen, canControl: macWindows.canControl, shortcutProblem: shortcutProblem)
     }
 
