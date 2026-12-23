@@ -25,7 +25,6 @@ class TerminalTests(unittest.TestCase):
             ("ssh", FAKE_SSH),
             ("nc", "#!/bin/sh\nexit 0\n"),
             ("route", "#!/bin/sh\necho '  interface: en0'\n"),
-            ("ping", "#!/bin/sh\nexit 0\n"),
             ("keyscan", f'#!/bin/sh\nfor host; do :; done\necho "$host ssh-ed25519 {KEY}"\n'),
         ):
             self.tool(self.temp, name, body)
@@ -47,7 +46,7 @@ class TerminalTests(unittest.TestCase):
         env.update(
             HOME=str(self.temp), TMPDIR=str(self.temp), DIARCHY_CONFIG=str(self.temp / "diarchy.conf"),
             SSH_BIN=str(self.temp / "ssh"), CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"),
-            PING_BIN=str(self.temp / "ping"), SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
+            SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
             FAKE_ARGV=str(self.temp / "argv"),
         )
         return subprocess.run(

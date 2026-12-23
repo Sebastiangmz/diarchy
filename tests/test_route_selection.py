@@ -45,36 +45,11 @@ def run_route(
 ) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as temp_dir:
         temp = Path(temp_dir)
-        ping = temp / "ping"
         route = temp / "route"
         connect = temp / "nc"
         log = temp / "calls.log"
         log.write_text("")
 
-        ping.write_text(
-            "#!/usr/bin/env python3\n"
-            "import os, sys\n"
-            "scenario = os.environ['FAKE_SCENARIO']\n"
-            "host = sys.argv[-1]\n"
-            "with open(os.environ['FAKE_LOG'], 'a') as log:\n"
-            "    log.write(f'ping {host}\\n')\n"
-            "lan = os.environ['FAKE_LAN']\n"
-            "tail = os.environ['FAKE_TAIL']\n"
-            "reachable = {\n"
-            "    'lan-ok': {lan},\n"
-            "    'lan-tcp-only': {tail},\n"
-            "    'lan-utun': {lan, tail},\n"
-            "    'lan-down': {tail},\n"
-            "    'tailscale-ok': {tail},\n"
-            "    'all-down': set(),\n"
-            "}[scenario]\n"
-            "if host not in reachable:\n"
-            "    print('4 packets transmitted, 0 packets received, 100.0% packet loss')\n"
-            "    raise SystemExit(2)\n"
-            "for index, value in enumerate((3.0, 4.0, 5.0, 6.0), 1):\n"
-            "    print(f'64 bytes from {host}: icmp_seq={index} ttl=64 time={value} ms')\n"
-            "print('4 packets transmitted, 4 packets received, 0% packet loss')\n"
-        )
         route.write_text(
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
@@ -96,7 +71,6 @@ def run_route(
             "tail = os.environ['FAKE_TAIL']\n"
             "reachable = {\n"
             "    'lan-ok': {lan},\n"
-            "    'lan-tcp-only': {lan, tail},\n"
             "    'lan-utun': {lan, tail},\n"
             "    'lan-down': {tail},\n"
             "    'tailscale-ok': {tail},\n"
@@ -104,7 +78,7 @@ def run_route(
             "}[scenario]\n"
             "raise SystemExit(0 if host in reachable else 1)\n"
         )
-        for executable in (ping, route, connect):
+        for executable in (route, connect):
             executable.chmod(0o755)
 
         if config is UNSET:
@@ -127,7 +101,6 @@ def run_route(
             {
                 "HOME": str(temp),
                 "DIARCHY_CONFIG": str(config_path),
-                "PING_BIN": str(ping),
                 "ROUTE_BIN": str(route),
                 "CONNECT_BIN": str(connect),
                 "FAKE_SCENARIO": scenario,
@@ -151,17 +124,9 @@ class RouteSelectionTests(unittest.TestCase):
     def test_auto_prefers_reachable_non_tunnel_lan(self):
         self.assertIn("route=lan", run_route("lan-ok").stderr)
 
-    def test_auto_prefers_tcp_reachable_lan_when_icmp_is_silent(self):
-        result = run_route("lan-tcp-only")
-        self.assertIn("route=lan", result.stderr)
-        self.assertIn("loss_pct=100.0 median_ms=unavailable", result.stderr)
-
-    def test_success_diagnostic_includes_probe_metadata(self):
+    def test_success_diagnostic_names_the_route(self):
         result = run_route("lan-ok")
-        self.assertIn(
-            f"route=lan host={LAN_HOST} interface=en0 loss_pct=0 median_ms=4.500",
-            result.stderr,
-        )
+        self.assertEqual(result.stderr, f"route=lan host={LAN_HOST} interface=en0\n")
 
     def test_utun_route_is_not_classified_as_lan(self):
         self.assertIn("route=tailscale", run_route("lan-utun").stderr)

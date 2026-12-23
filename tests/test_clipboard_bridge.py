@@ -121,7 +121,6 @@ class BridgeCase(unittest.TestCase):
             "DIARCHY_CLIPBOARD_DEBUG_LOG": str(self.debug_log),
             "PASTEBOARD_BIN": str(helper),
             "SSH_BIN": str(self.tool("ssh", FAKE_SSH)),
-            "PING_BIN": str(self.tool("ping", "#!/bin/sh\nprintf '0%% packet loss\\ntime=1.0 ms\\n'\n")),
             "ROUTE_BIN": str(self.tool("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")),
             "CONNECT_BIN": str(self.tool("nc", '#!/bin/sh\ntest -e "$FAKE_REACHABLE"\n')),
             "FAKE_REACHABLE": str(self.reachable),

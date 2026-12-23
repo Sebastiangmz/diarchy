@@ -126,6 +126,8 @@ Diarchy works on a LAN. Tailscale adds a route that works from another network.
 1. Install Tailscale on the Mac and on the host, and sign in on both. Diarchy does not install Tailscale.
 2. In Diarchy Settings, Connection, set the Tailscale address of the host (for example `100.64.0.10`) next to the LAN address.
    Diarchy tries the LAN address first and then the Tailscale address.
+   Some Wi-Fi networks lose the voice traffic class, which Moonlight uses for audio; a stream over such a LAN ends after
+   a few seconds. Streaming then uses the Tailscale address. `diarchy-stream --diagnose` shows `reason=voice-class-lost`.
 3. On a host with `ufw`, allow Lan Mouse on the Tailscale interface. The probe prints the exact command.
    It opens UDP port 4242 to every device in your tailnet. Lan Mouse still needs the paired certificate.
 

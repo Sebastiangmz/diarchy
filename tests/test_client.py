@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,53 @@ INSTALLER = CLIENT / "install.sh"
 DOCTOR = CLIENT / "diarchy-client-doctor"
 MOONLIGHT_BUNDLE_ID = "com.moonlight-stream.Moonlight"
 LEARNED_HOST = "198.51.100.11"
+# `ping -n -q -k CLASS … HOST`: FAKE_PING_<CLASS> holds "host=answered" of 5. No entry: every echo request is lost.
+FAKE_PING = """#!/bin/sh
+printf '%s\\n' "$*" >>"$FAKE_PING_LOG"
+class=none
+while [ $# -gt 1 ]; do
+  [ "$1" = -k ] && class=$2
+  shift
+done
+eval "table=\\$FAKE_PING_$class"
+answered=0
+for entry in $table; do
+  case $entry in "$1="*) answered=${entry#*=} ;; esac
+done
+echo "5 packets transmitted, $answered packets received, 0.0% packet loss"
+[ "$answered" -gt 0 ]
+"""
+# `nc -z … HOST PORT`: the hosts in FAKE_SILENT do not answer, those in FAKE_SLOW never finish.
+FAKE_NC = """#!/bin/sh
+eval "host=\\${$(($# - 1))}"
+case " $FAKE_SLOW " in *" $host "*) exec sleep 30 ;; esac
+case " $FAKE_SILENT " in *" $host "*) exit 1 ;; esac
+exit 0
+"""
+# `curl … http://HOST:PORT/`: one TCP connect. Line N of FAKE_CONNECTS/HOST is "lookup_s connect_s" of the Nth one.
+FAKE_CURL = """#!/bin/sh
+printf '%s\\n' "$*" >>"$FAKE_CURL_LOG"
+for url; do :; done
+host=${url#http://}
+host=${host%:*}
+taken=1
+until mkdir "$FAKE_CONNECTS/$host.$taken" 2>/dev/null; do taken=$((taken + 1)); done
+line=$(sed -n "${taken}p" "$FAKE_CONNECTS/$host" 2>/dev/null)
+printf '%s\\n' "${line:-0.000000 0.000000}"
+"""
+CONNECTS = 5
+
+
+def connect_lines(lost: int, samples: tuple[float, ...], lookup: float) -> str:
+    """`lost` of the connects get no answer; the others take the sampled milliseconds in turn, after the lookup."""
+    answered = [samples[index % len(samples)] / 1000 for index in range(CONNECTS - lost)]
+    return "".join(["0.000000 0.000000\n"] * lost + [f"{lookup:.6f} {lookup + taken:.6f}\n" for taken in answered])
+
+
+def measured_hosts(calls: list[list[str]]) -> list[str]:
+    return list(dict.fromkeys(call[-1].removeprefix("http://").rpartition(":")[0] for call in calls))
+
+
 # The two route functions the launcher takes from diarchy-route.sh.
 ROUTE_STUB = """\
 diarchy_lan_candidates() {
@@ -46,6 +94,9 @@ class ClientLauncherTests(unittest.TestCase):
         other_devices: str = "",
         learned: str = "",
         silent: str = "",
+        slow: str = "",
+        lookup: float = 0.0,
+        echoes: dict[str, tuple[int, int]] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[list[str]], list[list[str]]]:
         self.assertTrue(LAUNCHER.exists(), "client/diarchy-stream must exist")
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -54,26 +105,17 @@ class ClientLauncherTests(unittest.TestCase):
             route = temp / "route"
             connect = temp / "nc"
             moonlight = temp / "moonlight"
-            ping_log = temp / "ping.jsonl"
+            curl = temp / "curl"
+            curl_log = temp / "curl.log"
+            ping_log = temp / "ping.log"
+            connects = temp / "connects"
+            connects.mkdir()
             route_log = temp / "route.jsonl"
             moonlight_log = temp / "moonlight.jsonl"
 
-            ping.write_text(
-                "#!/usr/bin/env python3\n"
-                "import json, os, sys\n"
-                "host = sys.argv[-1]\n"
-                "with open(os.environ['FAKE_PING_LOG'], 'a') as f:\n"
-                "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                "data = json.loads(os.environ['FAKE_PROBES']).get(host)\n"
-                "if data is None:\n"
-                "    print(f'4 packets transmitted, 0 packets received, 100.0% packet loss')\n"
-                "    raise SystemExit(2)\n"
-                "loss, samples = data\n"
-                "received = len(samples)\n"
-                "for index, value in enumerate(samples, 1):\n"
-                "    print(f'64 bytes from {host}: icmp_seq={index} ttl=64 time={value} ms')\n"
-                "print(f'4 packets transmitted, {received} packets received, {loss}% packet loss')\n"
-            )
+            ping.write_text(FAKE_PING)
+            curl.write_text(FAKE_CURL)
+            connect.write_text(FAKE_NC)
             route.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
@@ -86,29 +128,24 @@ class ClientLauncherTests(unittest.TestCase):
                 "print(f'   route to: {host}')\n"
                 "print(f'  interface: {interface}')\n"
             )
-            connect.write_text(
-                "#!/usr/bin/env python3\n"
-                "import os, sys\n"
-                "host = sys.argv[-2]\n"
-                "raise SystemExit(1 if host in os.environ['FAKE_SILENT'].split() else 0)\n"
-            )
             moonlight.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
                 "with open(os.environ['FAKE_MOONLIGHT_LOG'], 'a') as f:\n"
                 "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             )
-            for executable in (ping, route, connect, moonlight):
+            for executable in (ping, curl, route, connect, moonlight):
                 executable.chmod(0o755)
             route_lib = temp / "diarchy-route.sh"
             route_lib.write_text(ROUTE_STUB)
 
-            probes = {
-                host: [loss, list(samples)]
-                for host, probe in ((lan_host, lan), (remote_host, remote))
-                if host and probe is not None
-                for loss, samples in (probe,)
-            } | {host: [loss, list(samples)] for host, (loss, samples) in (probes_by_host or {}).items()}
+            probes = {host: probe for host, probe in ((lan_host, lan), (remote_host, remote))
+                      if host and probe is not None} | (probes_by_host or {})
+            for host, (lost, samples) in probes.items():
+                (connects / host).write_text(connect_lines(lost, samples, lookup))
+            # A host with no probe at all does not answer the port.
+            silent = " ".join(filter(None, (service_failure, silent, *(
+                host for host in (lan_host, remote_host) if host and host not in probes))))
             result = subprocess.run(
                 [str(LAUNCHER), *args],
                 env=os.environ
@@ -121,9 +158,15 @@ class ClientLauncherTests(unittest.TestCase):
                     "PING_BIN": str(ping),
                     "ROUTE_BIN": str(route),
                     "CONNECT_BIN": str(connect),
-                    "FAKE_PROBES": json.dumps(probes),
+                    "CURL_BIN": str(curl),
+                    "FAKE_CONNECTS": str(connects),
+                    "FAKE_CURL_LOG": str(curl_log),
+                    "FAKE_PING_LOG": str(ping_log),
+                    "FAKE_PING_VO": " ".join(f"{host}={vo}" for host, (vo, _) in (echoes or {}).items()),
+                    "FAKE_PING_BE": " ".join(f"{host}={be}" for host, (_, be) in (echoes or {}).items()),
                     "FAKE_ROUTE_FAILURE": route_failure or "",
-                    "FAKE_SILENT": " ".join(filter(None, (service_failure, silent))),
+                    "FAKE_SILENT": silent,
+                    "FAKE_SLOW": slow,
                     "DIARCHY_ROUTE_SH": str(route_lib),
                     "FAKE_LEARNED": learned,
                     "FAKE_OTHER_DEVICES": other_devices,
@@ -131,7 +174,6 @@ class ClientLauncherTests(unittest.TestCase):
                     "DIARCHY_STREAM_AUDIO": "1",
                     "DIARCHY_STREAM_CODEC": "auto",
                     "FAKE_LAN_INTERFACE": lan_interface,
-                    "FAKE_PING_LOG": str(ping_log),
                     "FAKE_ROUTE_LOG": str(route_log),
                     "FAKE_MOONLIGHT_LOG": str(moonlight_log),
                 }
@@ -148,17 +190,24 @@ class ClientLauncherTests(unittest.TestCase):
                     else []
                 )
 
-            return result, read_log(ping_log), read_log(route_log), read_log(moonlight_log)
+            # Never an echo request of the default class: on macOS that is the voice class.
+            self.pings = [line.split() for line in ping_log.read_text().splitlines()] if ping_log.exists() else []
+            self.assertTrue(all(call[call.index("-k") + 1] in ("VO", "BE") for call in self.pings), self.pings)
+            connect_calls = [line.split() for line in curl_log.read_text().splitlines()] if curl_log.exists() else []
+            return result, connect_calls, read_log(route_log), read_log(moonlight_log)
 
     def test_healthy_local_path_uses_config_resolution_and_fps(self) -> None:
-        result, ping_calls, route_calls, moonlight_calls = self.run_client(
+        result, connects, route_calls, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)), remote=(0, (18.0, 20.0, 22.0, 24.0))
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("route=lan", result.stdout)
         self.assertIn("profile=lan", result.stdout)
-        self.assertEqual(len(ping_calls), 1)
+        self.assertIn("loss_pct=0.0 median_ms=4.000", result.stdout)
+        self.assertEqual(measured_hosts(connects), [LAN_HOST])
+        self.assertEqual({call[-1] for call in connects}, {f"http://{LAN_HOST}:47989/"})
+        self.assertEqual(len(connects), 5)
         self.assertEqual(route_calls, [["-n", "get", LAN_HOST]])
         self.assertEqual(len(moonlight_calls), 1)
         command = moonlight_calls[0]
@@ -203,7 +252,7 @@ class ClientLauncherTests(unittest.TestCase):
             with self.subTest(configured=configured):
                 argv = self.moonlight_args(DIARCHY_STREAM_CODEC=configured)
                 self.assertEqual(self.option(argv, "--video-codec"), passed)
-        degraded = self.moonlight_args(lan=(10, (40.0,) * 4), DIARCHY_STREAM_CODEC="AV1")
+        degraded = self.moonlight_args(lan=(1, (40.0,) * 4), DIARCHY_STREAM_CODEC="AV1")
         self.assertEqual(self.option(degraded, "--video-codec"), "H.264")
 
     def test_auto_resolution_means_1080p(self) -> None:
@@ -234,13 +283,31 @@ class ClientLauncherTests(unittest.TestCase):
                 self.assertEqual(self.option(away, "--bitrate"), tailscale_rate)
 
     def test_a_learned_lan_address_is_used_when_the_configured_one_is_silent(self) -> None:
-        result, pings, _, launches = self.run_client(
+        result, connects, _, launches = self.run_client(
             lan=None, remote=None, learned=LEARNED_HOST, silent=LAN_HOST,
             probes_by_host={LEARNED_HOST: self.HEALTHY},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(launches[0][:2], ["stream", LEARNED_HOST])
-        self.assertEqual([call[-1] for call in pings], [LEARNED_HOST])
+        self.assertEqual(measured_hosts(connects), [LEARNED_HOST])
+
+    def test_a_dead_address_after_the_answering_one_costs_no_time(self) -> None:
+        started = time.monotonic()
+        result, _, _, launches = self.run_client(lan=self.HEALTHY, remote=None, learned=LEARNED_HOST,
+                                                 slow=LEARNED_HOST)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(launches[0][:2], ["stream", LAN_HOST])
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_a_port_that_answers_is_enough_when_no_sample_connects(self) -> None:
+        result, _, _, _ = self.run_client(lan=(5, (3.0,)), remote=self.HEALTHY, args=("--dry-run",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"route=lan host={LAN_HOST} profile=degraded loss_pct=100.0 median_ms=unavailable",
+                      result.stdout)
+
+    def test_the_name_lookup_is_not_part_of_the_latency(self) -> None:
+        result, _, _, _ = self.run_client(lan=self.HEALTHY, remote=None, lookup=2.0, args=("--dry-run",))
+        self.assertIn("profile=lan loss_pct=0.0 median_ms=3.000", result.stdout)
 
     def test_the_configured_address_is_preferred_over_learned_ones(self) -> None:
         launches = self.run_client(
@@ -257,6 +324,56 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(launches, [])
 
+    # --- the voice class: Moonlight's audio uses it, and some Wi-Fi networks lose it -----------------------------
+
+    AWAY = (0, (20.0,) * 4)
+
+    def echo_run(self, voice: int, best: int, *args: str, remote=AWAY):
+        return self.run_client(lan=self.HEALTHY, remote=remote, echoes={LAN_HOST: (voice, best)}, args=args)
+
+    def test_a_lan_that_loses_the_voice_class_is_not_used_when_tailscale_works(self) -> None:
+        for voice, best in ((0, 5), (2, 5), (0, 1)):
+            with self.subTest(voice=voice, best=best):
+                result, _, _, launches = self.echo_run(voice, best)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(launches[0][:2], ["stream", TAILSCALE_HOST])
+                self.assertIn("route=remote", result.stdout)
+                lines = [line for line in result.stderr.splitlines() if line.startswith("diarchy-stream: ")]
+                self.assertEqual(len(lines), 1, result.stderr)
+                self.assertIn(f"{LAN_HOST} loses voice-class packets", lines[0])
+                self.assertIn("using Tailscale", lines[0])
+
+    def test_a_lan_that_carries_the_voice_class_is_used(self) -> None:
+        # also when ICMP is blocked altogether: it says nothing then
+        for voice, best in ((5, 5), (3, 5), (0, 0), (4, 0)):
+            with self.subTest(voice=voice, best=best):
+                result, _, _, launches = self.echo_run(voice, best)
+                self.assertEqual(launches[0][:2], ["stream", LAN_HOST], result.stderr)
+                self.assertNotIn("voice", result.stderr)
+
+    def test_both_classes_are_asked_only_of_the_lan_host(self) -> None:
+        self.echo_run(0, 5)
+        self.assertEqual(sorted((call[call.index("-k") + 1], call[-1]) for call in self.pings),
+                         [("BE", LAN_HOST), ("VO", LAN_HOST)])
+
+    def test_without_tailscale_a_voice_lossy_lan_is_used_with_a_warning(self) -> None:
+        for args, remote in (((), None), (("--force-lan",), self.AWAY)):
+            with self.subTest(args=args):
+                result, _, _, launches = self.echo_run(0, 5, *args, remote=remote)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(launches[0][:2], ["stream", LAN_HOST])
+                self.assertIn("warning:", result.stderr)
+                self.assertIn("loses voice-class packets", result.stderr)
+
+    def test_diagnose_gives_the_reason(self) -> None:
+        result, _, _, launches = self.echo_run(0, 5, "--diagnose")
+        self.assertEqual(launches, [])
+        candidates = dict(line.split(" ", 1) for line in result.stdout.splitlines() if line.startswith("candidate="))
+        self.assertIn("reachable=true", candidates["candidate=lan"])
+        self.assertTrue(candidates["candidate=lan"].endswith(" reason=voice-class-lost"), result.stdout)
+        self.assertNotIn("reason=", candidates["candidate=remote"])
+        self.assertIn(f"route=remote host={TAILSCALE_HOST}", result.stdout)
+
     def test_overlay_flag_only_when_enabled(self) -> None:
         on = self.run_client(lan=(0, (3.0, 3.0, 3.0, 3.0)), remote=None,
                              extra_env={"DIARCHY_STREAM_OVERLAY": "1"})
@@ -269,7 +386,7 @@ class ClientLauncherTests(unittest.TestCase):
         extra = {"DIARCHY_STREAM_RESOLUTION": "2560x1440", "DIARCHY_STREAM_FPS": "144"}
         lan = self.run_client(lan=(0, (3.0,) * 4), remote=None, extra_env=extra)[3][0]
         remote = self.run_client(lan=None, remote=(0, (30.0,) * 4), extra_env=extra)[3][0]
-        degraded = self.run_client(lan=(10, (40.0,) * 4), remote=None, extra_env=extra)[3][0]
+        degraded = self.run_client(lan=(1, (40.0,) * 4), remote=None, extra_env=extra)[3][0]
         for argv, res, fps in ((lan, "2560x1440", "144"), (remote, "2560x1440", "144"),
                                (degraded, "1280x720", "60")):
             self.assertEqual(argv[argv.index("--resolution") + 1], res)
@@ -278,16 +395,16 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertEqual(degraded[degraded.index("--bitrate") + 1], "8000")
 
     def test_degraded_keeps_lower_configured_fps(self) -> None:
-        argv = self.run_client(lan=(10, (40.0,) * 4), remote=None,
+        argv = self.run_client(lan=(1, (40.0,) * 4), remote=None,
                                extra_env={"DIARCHY_STREAM_FPS": "30"})[3][0]
         self.assertEqual(argv[argv.index("--fps") + 1], "30")
 
     def test_empty_lan_host_is_never_probed(self) -> None:
-        result, pings, routes, launches = self.run_client(
+        result, connects, routes, launches = self.run_client(
             lan=None, remote=(0, (30.0, 30.0, 30.0, 30.0)), lan_host=""
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[-1] for call in pings], [TAILSCALE_HOST])
+        self.assertEqual(measured_hosts(connects), [TAILSCALE_HOST])
         self.assertEqual(len(launches), 1)
 
     def test_diagnose_prints_unset_for_missing_host(self) -> None:
@@ -309,12 +426,12 @@ class ClientLauncherTests(unittest.TestCase):
 
     def test_lossy_local_path_uses_degraded_profile(self) -> None:
         result, _, _, moonlight_calls = self.run_client(
-            lan=(25, (45.0, 50.0, 55.0)), remote=(0, (18.0, 20.0, 22.0, 24.0))
+            lan=(1, (45.0, 50.0, 55.0)), remote=(0, (18.0, 20.0, 22.0, 24.0))
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("route=lan", result.stdout)
-        self.assertIn("profile=degraded", result.stdout)
+        self.assertIn("profile=degraded loss_pct=20.0", result.stdout)
         command = moonlight_calls[0]
         self.assertIn("1280x720", command)
         self.assertIn("60", command)
@@ -323,7 +440,7 @@ class ClientLauncherTests(unittest.TestCase):
 
     def test_high_latency_local_path_uses_degraded_profile(self) -> None:
         result, _, _, _ = self.run_client(
-            lan=(0, (20.0, 30.0, 40.0, 50.0)), remote=None, args=("--dry-run",)
+            lan=(0, (20.0, 30.0, 35.0, 40.0, 50.0)), remote=None, args=("--dry-run",)
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -331,19 +448,19 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertIn("median_ms=35.000", result.stdout)
 
     def test_unreachable_lan_falls_back_to_tailscale(self) -> None:
-        result, ping_calls, route_calls, moonlight_calls = self.run_client(
+        result, connects, route_calls, moonlight_calls = self.run_client(
             lan=None, remote=(0, (18.0, 20.0, 22.0, 24.0))
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("route=remote", result.stdout)
         self.assertIn("profile=remote", result.stdout)
-        self.assertEqual([call[-1] for call in ping_calls], [LAN_HOST, TAILSCALE_HOST])
+        self.assertEqual(measured_hosts(connects), [TAILSCALE_HOST])
         self.assertEqual(route_calls, [["-n", "get", TAILSCALE_HOST]])
         self.assertEqual(moonlight_calls[0][:3], ["stream", TAILSCALE_HOST, "Desktop"])
 
     def test_blocked_lan_service_falls_back_to_tailscale(self) -> None:
-        result, ping_calls, route_calls, moonlight_calls = self.run_client(
+        result, connects, route_calls, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)),
             remote=(0, (18.0, 20.0, 22.0, 24.0)),
             service_failure=LAN_HOST,
@@ -351,7 +468,7 @@ class ClientLauncherTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("route=remote", result.stdout)
-        self.assertEqual([call[-1] for call in ping_calls], [TAILSCALE_HOST])
+        self.assertEqual(measured_hosts(connects), [TAILSCALE_HOST])
         self.assertEqual(route_calls, [["-n", "get", TAILSCALE_HOST]])
         self.assertEqual(moonlight_calls[0][1], TAILSCALE_HOST)
 
@@ -378,36 +495,38 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertEqual(moonlight_calls, [])
 
     def test_force_remote_skips_lan_probe(self) -> None:
-        result, ping_calls, _, moonlight_calls = self.run_client(
+        result, connects, _, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)),
             remote=(0, (18.0, 20.0, 22.0, 24.0)),
             args=("--force-remote",),
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[-1] for call in ping_calls], [TAILSCALE_HOST])
+        self.assertEqual(measured_hosts(connects), [TAILSCALE_HOST])
         self.assertIn("route=remote", result.stdout)
         self.assertEqual(moonlight_calls[0][1], TAILSCALE_HOST)
 
     def test_dry_run_never_launches_moonlight(self) -> None:
-        result, ping_calls, _, moonlight_calls = self.run_client(
+        result, connects, _, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)), remote=None, args=("--dry-run",)
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("profile=lan", result.stdout)
         self.assertEqual(moonlight_calls, [])
-        self.assertTrue(all("-c" in call and "-W" in call for call in ping_calls))
+        # No proxy and no curlrc between the Mac and the host, and each connect is bounded.
+        self.assertTrue(all(call[0] == "-q" and "--noproxy" in call and "--connect-timeout" in call
+                            for call in connects), connects)
 
     def test_diagnose_measures_both_routes_without_launching(self) -> None:
-        result, ping_calls, _, moonlight_calls = self.run_client(
+        result, connects, _, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)),
             remote=(0, (18.0, 20.0, 22.0, 24.0)),
             args=("--diagnose",),
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[-1] for call in ping_calls], [LAN_HOST, TAILSCALE_HOST])
+        self.assertEqual(measured_hosts(connects), [LAN_HOST, TAILSCALE_HOST])
         self.assertIn(f"candidate=lan host={LAN_HOST} reachable=true", result.stdout)
         self.assertIn(f"candidate=remote host={TAILSCALE_HOST} reachable=true", result.stdout)
         self.assertEqual(moonlight_calls, [])
@@ -420,7 +539,7 @@ class ClientLauncherTests(unittest.TestCase):
         self.assertEqual(moonlight_calls, [])
 
     def test_conflicting_force_flags_are_rejected_before_probing(self) -> None:
-        result, ping_calls, _, moonlight_calls = self.run_client(
+        result, connects, _, moonlight_calls = self.run_client(
             lan=(0, (3.0, 4.0, 5.0, 6.0)),
             remote=(0, (18.0, 20.0, 22.0, 24.0)),
             args=("--force-lan", "--force-remote"),
@@ -428,7 +547,7 @@ class ClientLauncherTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 64)
         self.assertIn("mutually exclusive", result.stderr)
-        self.assertEqual(ping_calls, [])
+        self.assertEqual(connects, [])
         self.assertEqual(moonlight_calls, [])
 
 
