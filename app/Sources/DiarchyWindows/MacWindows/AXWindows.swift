@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 /// Another application's windows as Accessibility sees them.
-struct AXWindows {
+final class AXWindows {
     private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
     /// Which window an element is; without it a key could land in another window of the same application.
     private static let windowID = PrivateSymbol.named(
@@ -13,11 +13,14 @@ struct AXWindows {
 
     private let pid: pid_t
     private let application: AXUIElement
+    /// An application that did not answer is not asked again for a second: each question to a hung one costs the whole
+    /// time limit, and all sent windows share one input queue.
+    private var silentUntil = ContinuousClock.now
+    var answers: Bool { ContinuousClock.now >= silentUntil }
 
     init(pid: pid_t) {
         self.pid = pid
         application = AXUIElementCreateApplication(pid)
-        // An application that hangs must not hang the keys of all the others.
         AXUIElementSetMessagingTimeout(application, 0.25)
     }
 
@@ -27,8 +30,8 @@ struct AXWindows {
     /// The window the application would give a click at this point of the screen.
     func window(at point: CGPoint) -> CGWindowID? {
         var element: AXUIElement?
-        let error = AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &element)
-        return error == .success ? element.flatMap(Self.id(of:)) : nil
+        let answered = ask { AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &element) }
+        return answered ? element.flatMap(Self.id(of:)) : nil
     }
 
     /// Whether the application lists the window, and whether it is minimised; `listed` is `nil` without an answer.
@@ -47,16 +50,31 @@ struct AXWindows {
     func activate(_ window: CGWindowID) {
         // Both, because macOS lets an application that is not active only ask for the activation of another one.
         NSRunningApplication(processIdentifier: pid)?.activate()
-        AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        set(application, kAXFrontmostAttribute)
         let elements = value(of: application, kAXWindowsAttribute) as? [AXUIElement] ?? []
         guard let element = elements.first(where: { Self.id(of: $0) == window }) else { return }
-        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        set(element, kAXMainAttribute)
+        _ = ask { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+    }
+
+    private func set(_ element: AXUIElement, _ attribute: String) {
+        _ = ask { AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue) }
     }
 
     private func value(of element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+        return ask { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) } ? value : nil
+    }
+
+    private func ask(_ question: () -> AXError) -> Bool {
+        guard answers else { return false }
+        let start = ContinuousClock.now
+        let error = question()
+        // The error alone does not tell: an application can also refuse at once.
+        if error == .cannotComplete, ContinuousClock.now - start >= .milliseconds(200) {
+            silentUntil = .now + .seconds(1)
+        }
+        return error == .success
     }
 
     private static func id(of element: AXUIElement) -> CGWindowID? {

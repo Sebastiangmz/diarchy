@@ -30,7 +30,12 @@ final class InputTarget: @unchecked Sendable {
         .maskAlphaShift, .maskShift, .maskControl, .maskAlternate, .maskCommand, CGEventFlags(rawValue: 0x207F),
     ]
 
+    /// A source that heard nothing for this long lets go of the keys (spec section 6): their release may be caught in a
+    /// network that stopped. The Host pings every 300 ms while a key is down.
+    private static let silenceLimit = Duration.seconds(1)
+
     private let shared: InputQueue
+    private let media: any MediaChannel
     private let window: CGWindowID
     private let pid: pid_t
     private let application: AXWindows
@@ -48,12 +53,15 @@ final class InputTarget: @unchecked Sendable {
     private var grab: (frame: CGRect, under: Aim)?
     private var over = false
     private var repeating: (key: UInt16, timer: DispatchSourceTimer)?
+    /// Runs while a key is down.
+    private var silenceWatch: DispatchSourceTimer?
 
     init(
-        shared: InputQueue, window: CGWindowID, pid: pid_t, terminal: Bool, iso: Bool,
+        shared: InputQueue, media: any MediaChannel, window: CGWindowID, pid: pid_t, terminal: Bool, iso: Bool,
         repeatDelay: TimeInterval, repeatInterval: TimeInterval, doubleClickInterval: TimeInterval
     ) {
         self.shared = shared
+        self.media = media
         self.window = window
         self.pid = pid
         application = AXWindows(pid: pid)
@@ -73,7 +81,7 @@ final class InputTarget: @unchecked Sendable {
             if !focused { releaseAll() }
         case .key(let code, let pressed):
             post(keyboard.key(code: code, pressed: pressed))
-            followRepeat()
+            followKeys()
         case .locks(let caps, let num):
             keyboard.locks(caps: caps, num: num)
         case .pointer(let x, let y):
@@ -108,7 +116,7 @@ final class InputTarget: @unchecked Sendable {
         grab = nil
         if let end = scroll.end() { post(end) }
         post(keyboard.releaseAll())
-        followRepeat()
+        followKeys()
     }
 
     private func move(x: Double, y: Double) {
@@ -233,36 +241,59 @@ final class InputTarget: @unchecked Sendable {
         }
     }
 
-    /// Posted keys do not repeat by themselves.
-    private func followRepeat() {
+    /// What keys that are down need: posted keys do not repeat by themselves, and the network is watched.
+    private func followKeys() {
+        if keyboard.hasKeysDown != (silenceWatch != nil) {
+            silenceWatch?.cancel()
+            silenceWatch = keyboard.hasKeysDown ? timer(after: 0.1, every: 0.1) { _ = $0.releaseIfSilent() } : nil
+        }
         guard repeating?.key != keyboard.repeatingKey else { return }
         repeating?.timer.cancel()
-        repeating = nil
-        guard let key = keyboard.repeatingKey else { return }
+        repeating = keyboard.repeatingKey.map { key in
+            let timer = timer(after: repeatDelay, every: repeatInterval) { target in
+                if !target.releaseIfSilent() { target.post(target.keyboard.repeatKey()) }
+            }
+            return (key, timer)
+        }
+    }
+
+    private func releaseIfSilent() -> Bool {
+        guard media.silence > Self.silenceLimit else { return false }
+        post(keyboard.releaseKeys())
+        followKeys()
+        return true
+    }
+
+    private func timer(
+        after delay: TimeInterval, every interval: TimeInterval, _ fire: @escaping @Sendable (InputTarget) -> Void
+    ) -> DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: shared.queue)
-        timer.schedule(deadline: .now() + repeatDelay, repeating: repeatInterval, leeway: .milliseconds(2))
+        timer.schedule(deadline: .now() + delay, repeating: interval, leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            post(keyboard.repeatKey())
+            fire(self)
         }
         timer.resume()
-        repeating = (key, timer)
+        return timer
     }
 
     /// A Mac application takes clicks only while it is active, and keys go to its key window. False when the window is
     /// not on the screen: what is typed then would reach another window of the application.
     private func activate() -> Bool {
+        guard application.answers else { return false }
         if shared.activated != window || !application.isFrontmost {
             raise()
             shared.activated = window
         }
-        return entry()?.onscreen == true
+        return application.answers && entry()?.onscreen == true
     }
 
     private func raise() {
         application.activate(window)
         let deadline = ContinuousClock.now + .milliseconds(300)
-        while !(application.isFrontmost && application.focusedWindow == window), ContinuousClock.now < deadline {
+        while application.answers, !(application.isFrontmost && application.focusedWindow == window),
+            ContinuousClock.now < deadline
+        {
             usleep(5_000)
         }
     }

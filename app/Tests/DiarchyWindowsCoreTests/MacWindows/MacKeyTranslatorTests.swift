@@ -111,6 +111,18 @@ struct MacKeyTranslatorTests {
         #expect(translator.repeatingKey == nil)
     }
 
+    /// When the network stops, the keys go up and the modifiers stay.
+    @Test func keysAreReleasedWithoutTheModifiers() {
+        var translator = MacKeyTranslator(terminal: false, iso: false)
+        var events = press(&translator, shift, c, q)
+        events += translator.releaseKeys()
+        #expect(down(events) == [macShift])
+        #expect(translator.flags.contains(.maskShift))
+        #expect(!translator.hasKeysDown)
+        #expect(translator.repeatingKey == nil)
+        #expect(release(&translator, c, q).isEmpty, "the late release")
+    }
+
     @Test func releaseAllLeavesNothingDown() {
         var translator = MacKeyTranslator(terminal: true, iso: false)
         var events = press(&translator, control, shift, altGr, c, q)
