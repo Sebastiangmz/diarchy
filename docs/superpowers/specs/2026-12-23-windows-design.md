@@ -164,7 +164,8 @@ Rules:
 
 - **Flow control.** A source has at most 2 pictures on the way (sent and not acknowledged). It never queues older pictures:
   when an acknowledgement arrives it sends the newest one. So a slow network lowers the frame rate and not the freshness.
-- The sink acknowledges a picture when it hands it to its decoder, also when decoding failed. After a failure it sends `I`.
+- The sink acknowledges a picture when it hands it to its decoder, also when decoding failed. After a failure it sends `I`. While
+  nobody can see its window it keeps the acknowledgements back, so the source stops sending.
 - Each end sends a `P` every 2 s. An end that heard nothing for 10 s ends. When the channel ends, the Host's end releases
   every pressed key and button and closes its viewer windows.
 - Keys are positions, not characters: the source's keyboard layout decides what they type, as with KVM.
