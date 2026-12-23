@@ -10,7 +10,8 @@
 set -euo pipefail
 
 usage() {
-  printf 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale] ([--own] -- <remote words...> | --print-route) | --reset\n' >&2
+  printf '%s %s\n' 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale]' \
+    '([--own] -- <remote words...> | --print-route) | --reset' >&2
   exit 64
 }
 
