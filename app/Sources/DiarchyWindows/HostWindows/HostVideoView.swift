@@ -18,7 +18,8 @@ final class HostVideoView: NSView {
     private var notice: HostNotice?
     private var pointer = NSCursor.arrow
     private var pointerInPicture = false
-    private var heldButtons = 0
+    /// Buttons that went down on the picture: a drag and the release belong to the window wherever they end.
+    private var pressed: Set<UInt16> = []
 
     init(terminal: Bool) {
         keys = HostKeyTranslator(terminal: terminal, iso: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO)
@@ -90,8 +91,7 @@ final class HostVideoView: NSView {
 
     /// The window lost the keyboard, or its stream is about to end.
     func releaseInput() {
-        lift?.cancel()
-        heldButtons = 0
+        pressed = []
         forward(keys.releaseAll())
         if pointerInPicture { send?(.pointerLeft) }
         pointerInPicture = false
@@ -151,7 +151,7 @@ final class HostVideoView: NSView {
 
     /// The pointer moved with no button down.
     private func hover(_ event: NSEvent) {
-        guard notice == nil, heldButtons == 0 else { return }
+        guard notice == nil, pressed.isEmpty else { return }
         let point = location(of: event)
         let inside = fit.rect.contains(point) && bounds.contains(point)
         if inside {
@@ -172,20 +172,19 @@ final class HostVideoView: NSView {
         let point = location(of: event)
         guard notice == nil, fit.rect.contains(point) else { return }
         window?.makeFirstResponder(self)
-        heldButtons += 1
+        pressed.insert(button)
         pointerInPicture = true
         sendPointer(at: point)
         forward(keys.button(button, pressed: true, flags: Self.modifiers(event.modifierFlags)))
     }
 
     private func drag(_ event: NSEvent) {
-        guard heldButtons > 0 else { return }
+        guard !pressed.isEmpty else { return }
         sendPointer(at: location(of: event))
     }
 
     private func release(_ event: NSEvent, _ button: UInt16) {
-        guard heldButtons > 0 else { return }
-        heldButtons -= 1
+        guard pressed.remove(button) != nil else { return }
         sendPointer(at: location(of: event))
         forward(keys.button(button, pressed: false, flags: Self.modifiers(event.modifierFlags)))
         hover(event)
