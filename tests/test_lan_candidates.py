@@ -30,9 +30,6 @@ FAKE_ROUTE = """#!/bin/sh
 case " $FAKE_STUCK " in *" $3 "*) exec sleep 30 ;; esac
 case "$3" in 100.*) echo '  interface: utun4' ;; *) echo '  interface: en0' ;; esac
 """
-FAKE_PING = """#!/bin/sh
-echo '1 packets transmitted, 1 packets received, 0.0% packet loss'
-"""
 # FAKE_KEYS is "host=key host=key"; a host without an entry gives no key.
 FAKE_KEYSCAN = """#!/usr/bin/env python3
 import os, sys
@@ -51,7 +48,7 @@ class RouteCase(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.temp = Path(temporary.name)
-        for name, body in (("nc", FAKE_NC), ("route", FAKE_ROUTE), ("ping", FAKE_PING), ("keyscan", FAKE_KEYSCAN)):
+        for name, body in (("nc", FAKE_NC), ("route", FAKE_ROUTE), ("keyscan", FAKE_KEYSCAN)):
             (self.temp / name).write_text(body)
             (self.temp / name).chmod(0o755)
         self.log = self.temp / "calls.log"
@@ -75,7 +72,7 @@ class RouteCase(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("DIARCHY_")}
         env.update(
             HOME=str(self.temp), DIARCHY_CONFIG=str(self.temp / "diarchy.conf"),
-            CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"), PING_BIN=str(self.temp / "ping"),
+            CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"),
             SSH_KEYSCAN_BIN=str(self.temp / "keyscan"), FAKE_LOG=str(self.log),
             FAKE_UP=up, FAKE_KEYS=keys, FAKE_STUCK=stuck, **extra,
         )

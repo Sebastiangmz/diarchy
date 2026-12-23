@@ -213,7 +213,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                 """
             ),
         )
-        self.ping = self._write_executable("ping", "#!/usr/bin/env bash\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")
         self.route = self._write_executable("route", "#!/usr/bin/env bash\nprintf ' interface: en0\\n'\n")
         self.nc = self._write_executable("nc", "#!/usr/bin/env bash\n[[ ${FAKE_ROUTE_DOWN:-0} == 1 ]] && exit 1\nexit 0\n")
         self.ssh = self._write_executable(
@@ -471,7 +470,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             "SWIFTC_BIN": str(self.swiftc),
             "INSTALL_BIN": str(self.install),
             "ATOMIC_APP_REPLACE_BIN": str(self.atomic_app_replace),
-            "PING_BIN": str(self.ping),
             "ROUTE_BIN": str(self.route),
             "CONNECT_BIN": str(self.nc),
             "SSH_BIN": str(self.ssh),

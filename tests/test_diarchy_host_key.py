@@ -12,11 +12,6 @@ HOST_KEY = ROOT / "client" / "diarchy-host-key"
 LAN_HOST = "192.0.2.10"
 ALIAS = "lab-host-key"
 
-FAKE_PING = """#!/usr/bin/env python3
-import sys
-print('64 bytes from x: icmp_seq=1 ttl=64 time=3.0 ms')
-print('1 packets transmitted, 1 packets received, 0% packet loss')
-"""
 FAKE_ROUTE = """#!/usr/bin/env python3
 print('  interface: en0')
 """
@@ -70,7 +65,7 @@ class HostKeyTests(unittest.TestCase):
         )
         self.known_hosts = self.conf_dir / "known_hosts"
         self.pending = self.conf_dir / "known_hosts.pending"
-        for name, body in (("ping", FAKE_PING), ("route", FAKE_ROUTE), ("nc", FAKE_NC), ("keyscan", FAKE_KEYSCAN)):
+        for name, body in (("route", FAKE_ROUTE), ("nc", FAKE_NC), ("keyscan", FAKE_KEYSCAN)):
             path = self.temp / name
             path.write_text(body)
             path.chmod(0o755)
@@ -85,7 +80,6 @@ class HostKeyTests(unittest.TestCase):
                 "HOME": str(self.temp),
                 "TMPDIR": str(self.temp),
                 "DIARCHY_CONFIG": str(self.config),
-                "PING_BIN": str(self.temp / "ping"),
                 "ROUTE_BIN": str(self.temp / "route"),
                 "CONNECT_BIN": str(self.temp / ("nc" if reachable else "false")),
                 "SSH_KEYSCAN_BIN": str(self.temp / "keyscan"),

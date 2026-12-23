@@ -89,7 +89,6 @@ case " $FAKE_UP " in *" $6 "*) exit 0 ;; esac
 exit 1
 """
 FAKE_ROUTE = "#!/bin/sh\ncase \"$3\" in 100.*) echo '  interface: utun4' ;; *) echo '  interface: en0' ;; esac\n"
-FAKE_PING = "#!/bin/sh\nexit 0\n"
 FAKE_KEYSCAN = f"""#!/bin/sh
 for host; do :; done
 echo "$host" >>"$FAKE_PROBES"
@@ -105,7 +104,7 @@ class SharedConnectionCase(unittest.TestCase):
         self.temp = Path(tempfile.mkdtemp(prefix="dssh", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.temp, True)
         self.addCleanup(self.kill_masters)
-        for name, body in (("ssh", FAKE_SSH), ("nc", FAKE_NC), ("route", FAKE_ROUTE), ("ping", FAKE_PING),
+        for name, body in (("ssh", FAKE_SSH), ("nc", FAKE_NC), ("route", FAKE_ROUTE), 
                            ("keyscan", FAKE_KEYSCAN)):
             (self.temp / name).write_text(body.replace("/usr/bin/env python3", sys.executable, 1))
             (self.temp / name).chmod(0o755)
@@ -118,7 +117,7 @@ class SharedConnectionCase(unittest.TestCase):
         self.env.update(
             HOME=str(self.temp), TMPDIR=str(self.temp), DIARCHY_CONFIG=str(self.config_dir / "diarchy.conf"),
             SSH_BIN=str(self.temp / "ssh"), CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"),
-            PING_BIN=str(self.temp / "ping"), SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
+            SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
             FAKE_CALLS=str(self.temp / "calls"), FAKE_PIDS=str(self.temp / "pids"),
             FAKE_PROBES=str(self.temp / "probes"), FAKE_UP=f"{LAN} {TAILSCALE}",
         )

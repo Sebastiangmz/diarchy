@@ -40,7 +40,6 @@ class LanLearnTests(unittest.TestCase):
             "ssh": FAKE_SSH,
             "nc": "#!/bin/sh\nexit 0\n",
             "route": "#!/bin/sh\necho '  interface: en0'\n",
-            "ping": "#!/bin/sh\nexit 0\n",
             "keyscan": f'#!/bin/sh\nfor host; do :; done\necho "$host ssh-ed25519 {KEY}"\n',
         }
         for name, body in fakes.items():
@@ -57,7 +56,7 @@ class LanLearnTests(unittest.TestCase):
         env.update(
             HOME=str(self.temp), TMPDIR=str(self.temp), DIARCHY_CONFIG=str(self.temp / "diarchy.conf"),
             SSH_BIN=str(self.temp / "ssh"), CONNECT_BIN=str(self.temp / "nc"), ROUTE_BIN=str(self.temp / "route"),
-            PING_BIN=str(self.temp / "ping"), SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
+            SSH_KEYSCAN_BIN=str(self.temp / "keyscan"),
             FAKE_REPLY=answer, FAKE_EXIT=str(exit_code), FAKE_SENT=str(self.temp / "sent"),
         )
         return subprocess.run([str(LAN_LEARN)], env=env, text=True, capture_output=True, check=False, timeout=30)

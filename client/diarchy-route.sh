@@ -2,7 +2,6 @@
 
 DIARCHY_SSH_ALIAS=${DIARCHY_SSH_ALIAS:-diarchy}
 _DIARCHY_ROUTE_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-PING_BIN=${PING_BIN:-/sbin/ping}
 ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
 # Seconds a probe of a host NAME may take: name lookup has no limit of its own (an mDNS name of an absent host).
@@ -13,9 +12,6 @@ _DIARCHY_ROUTE_ANY_KEY=
 DIARCHY_ROUTE_NAME=${DIARCHY_ROUTE_NAME:-}
 DIARCHY_ROUTE_HOST=${DIARCHY_ROUTE_HOST:-}
 diarchy_ssh_options=()
-DIARCHY_ROUTE_INTERFACE=${DIARCHY_ROUTE_INTERFACE:-}
-DIARCHY_ROUTE_LOSS_PCT=${DIARCHY_ROUTE_LOSS_PCT:-}
-DIARCHY_ROUTE_MEDIAN_MS=${DIARCHY_ROUTE_MEDIAN_MS:-}
 
 _diarchy_route_fail() {
   printf 'diarchy-route: %s\n' "$*" >&2
@@ -208,39 +204,6 @@ diarchy_ssh_value() {
   esac
 }
 
-# One ping of the chosen host, only for the diagnostic line.
-_diarchy_route_measure() {
-  local host=$1 ping_output loss median
-  DIARCHY_ROUTE_INTERFACE=$("$ROUTE_BIN" -n get "$host" 2>/dev/null | awk '$1 == "interface:" { print $2; exit }') || true
-  ping_output=$("$PING_BIN" -n -c 1 -W 500 "$host" 2>&1) || true
-  loss=$(printf '%s\n' "$ping_output" | awk '
-    /packet loss/ {
-      for (i = 1; i <= NF; i++) {
-        if ($i ~ /%$/) {
-          gsub(/%/, "", $i)
-          print $i
-          exit
-        }
-      }
-    }
-  ')
-  median=$(printf '%s\n' "$ping_output" \
-    | sed -nE 's/.*time[=<]([0-9.]+) ms.*/\1/p' \
-    | sort -n | awk '
-      { values[NR] = $1 }
-      END {
-        if (NR % 2 == 1) {
-          printf "%.3f", values[(NR + 1) / 2]
-        } else if (NR > 0) {
-          printf "%.3f", (values[NR / 2] + values[NR / 2 + 1]) / 2
-        }
-      }
-    ')
-  DIARCHY_ROUTE_LOSS_PCT=${loss:-100}
-  DIARCHY_ROUTE_MEDIAN_MS=${median:-unavailable}
-  export DIARCHY_ROUTE_INTERFACE DIARCHY_ROUTE_LOSS_PCT DIARCHY_ROUTE_MEDIAN_MS
-}
-
 _diarchy_route_start() {
   # A caller that redirects the selection's stderr leaves bash's saved copy of its own on descriptor 10 and up; a
   # probe still running after the choice must not hold that pipe open.
@@ -252,7 +215,7 @@ _diarchy_route_start() {
 # so a preferred host that answers does not wait for the others.
 _diarchy_route_first() {
   local -a names hosts probes
-  local count=0 index other status
+  local count=0 index other status interface
   while [[ $# -ge 2 ]]; do
     if [[ -n "$2" ]]; then
       names[count]=$1
@@ -280,10 +243,8 @@ _diarchy_route_first() {
     wait "${probes[index]}" || status=$?
     if [[ $status -eq 0 ]]; then
       diarchy_route_use "${names[index]}" "${hosts[index]}"
-      _diarchy_route_measure "${hosts[index]}"
-      printf 'route=%s host=%s interface=%s loss_pct=%s median_ms=%s\n' \
-        "$DIARCHY_ROUTE_NAME" "$DIARCHY_ROUTE_HOST" "$DIARCHY_ROUTE_INTERFACE" \
-        "$DIARCHY_ROUTE_LOSS_PCT" "$DIARCHY_ROUTE_MEDIAN_MS" >&2
+      interface=$("$ROUTE_BIN" -n get "$DIARCHY_ROUTE_HOST" 2>/dev/null | awk '$1 == "interface:" { print $2; exit }') || true
+      printf 'route=%s host=%s interface=%s\n' "$DIARCHY_ROUTE_NAME" "$DIARCHY_ROUTE_HOST" "$interface" >&2
       return 0
     fi
     # Only the configured host is worth a warning: a learned address is expected to move to other devices.

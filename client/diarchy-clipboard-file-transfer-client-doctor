@@ -6,7 +6,6 @@ APPLICATIONS_DIR=${APPLICATIONS_DIR:-"$HOME/Applications"}
 DROP_APP=${DIARCHY_DROP_APP:-"$APPLICATIONS_DIR/Diarchy Drop.app"}
 FILE_PORTAL_APP=${DIARCHY_FILE_PORTAL_APP:-"$APPLICATIONS_DIR/Diarchy File Portal.app"}
 PLIST_BUDDY_BIN=${PLIST_BUDDY_BIN:-/usr/libexec/PlistBuddy}
-PING_BIN=${PING_BIN:-/sbin/ping}
 ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
 SSH_BIN=${SSH_BIN:-/usr/bin/ssh}
@@ -15,7 +14,7 @@ PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
 EXPECTED_FILE_PORTAL_ID=dev.sebastiangmz.diarchy-file-portal
-EXPECTED_ROUTE_SHA256=39b19ed34bf01f751e899664eb800a9c6404e93913a1281a0cc78a8d3d32fef8
+EXPECTED_ROUTE_SHA256=7075c4ebf5236d4f58551d1d3f1e701b023231b4ded652d4377d7fc4fab76afd
 failures=0
 
 ok() { printf '[ok] %s\n' "$1"; }

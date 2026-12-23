@@ -5,7 +5,9 @@ MOONLIGHT_BIN=${MOONLIGHT_BIN:-"$HOME/Applications/Moonlight.app/Contents/MacOS/
 PING_BIN=${PING_BIN:-/sbin/ping}
 ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
+CURL_BIN=${CURL_BIN:-/usr/bin/curl}
 SUNSHINE_CONTROL_PORT=${SUNSHINE_CONTROL_PORT:-47984}
+SUNSHINE_HTTP_PORT=${SUNSHINE_HTTP_PORT:-47989}
 
 usage() {
   cat <<'EOF'
@@ -21,61 +23,49 @@ SCRIPT_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 CONFIG_LIB=${DIARCHY_CONFIG_SH:-$SCRIPT_PATH/diarchy-config.sh}
 ROUTE_LIB=${DIARCHY_ROUTE_SH:-$SCRIPT_PATH/diarchy-route.sh}
 
-probe_candidate() {
-  local host=$1 candidate=$2 ping_output ping_status route_output samples
-  if [[ -z $host ]]; then
-    probe_reachable=false
-    probe_loss=100
-    probe_median=unavailable
-    probe_interface=unavailable
-    return 1
-  fi
+# Loss in percent and median in ms of 5 TCP connects to Sunshine's HTTP port, all at once. ICMP is not used: macOS
+# sends it in the voice class, which some networks lose although everything else passes.
+measure_path() {
+  local host=$1 sample
+  for sample in 1 2 3 4 5; do
+    "$CURL_BIN" -q -s -o /dev/null --noproxy '*' --connect-timeout 1 --max-time 1 \
+      -w '%{time_namelookup} %{time_connect}\n' "http://$host:$SUNSHINE_HTTP_PORT/" </dev/null &
+  done | awk '$2 > 0 { printf "%.3f\n", ($2 - $1) * 1000 }' | sort -n | awk '
+    { values[NR] = $1 }
+    END {
+      median = "unavailable"
+      if (NR) median = sprintf("%.3f", (values[int((NR + 1) / 2)] + values[int(NR / 2) + 1]) / 2)
+      printf "%.1f %s\n", (5 - NR) * 20, median
+    }'
+}
 
+# How many of 5 echo requests of the traffic class $1 the host $2 answered, within 1 s.
+answered_echoes() {
+  local output
+  output=$("$PING_BIN" -n -q -k "$1" -c 5 -i 0.1 -t 1 "$2" 2>/dev/null) || true
+  printf '%s\n' "$output" | awk '/packets received/ { got = $4 } END { print got + 0 }'
+}
+
+# Prints `voice-class-lost` when best-effort echo requests get through and voice-class ones, the class of Moonlight's
+# audio, mostly do not. Without any answer ICMP is blocked and says nothing.
+check_voice_class() {
+  local host=$1 best voice
+  exec 4< <(answered_echoes BE "$host")
+  voice=$(answered_echoes VO "$host")
+  read -r best <&4
+  exec 4<&-
+  (( voice * 2 >= best )) || printf 'voice-class-lost\n'
+}
+
+probe_candidate() {
+  local host=$1 candidate=$2 route_output
   probe_reachable=false
   probe_loss=100
   probe_median=unavailable
   probe_interface=unavailable
+  probe_problem=
+  [[ -n $host ]] || return 1
 
-  if ping_output=$("$PING_BIN" -n -c 4 -W 1000 "$host" 2>&1); then
-    ping_status=0
-  else
-    ping_status=$?
-  fi
-
-  probe_loss=$(printf '%s\n' "$ping_output" | awk '
-    /packet loss/ {
-      for (i = 1; i <= NF; i++) {
-        if ($i ~ /%$/) {
-          gsub(/%/, "", $i)
-          print $i
-          exit
-        }
-      }
-    }
-  ')
-  probe_loss=${probe_loss:-100}
-  samples=$(printf '%s\n' "$ping_output" \
-    | sed -nE 's/.*time[=<]([0-9.]+) ms.*/\1/p' \
-    | sort -n)
-  if [[ -n "$samples" ]]; then
-    probe_median=$(printf '%s\n' "$samples" | awk '
-      { values[NR] = $1 }
-      END {
-        if (NR % 2 == 1) {
-          printf "%.3f", values[(NR + 1) / 2]
-        } else if (NR > 0) {
-          printf "%.3f", (values[NR / 2] + values[NR / 2 + 1]) / 2
-        }
-      }
-    ')
-  fi
-
-  if (( ping_status != 0 )) || [[ "$probe_median" == unavailable ]]; then
-    return 1
-  fi
-  if awk -v loss="$probe_loss" 'BEGIN { exit !(loss >= 100) }'; then
-    return 1
-  fi
   if ! route_output=$("$ROUTE_BIN" -n get "$host" 2>&1); then
     return 1
   fi
@@ -93,14 +83,22 @@ probe_candidate() {
     return 1
   fi
 
+  if [[ "$candidate" == lan ]]; then
+    exec 3< <(check_voice_class "$host")
+  fi
+  read -r probe_loss probe_median < <(measure_path "$host")
+  if [[ "$candidate" == lan ]]; then
+    read -r probe_problem <&3 || true
+    exec 3<&-
+  fi
   probe_reachable=true
   return 0
 }
 
 print_candidate() {
-  local name=$1 host=$2 reachable=$3 loss=$4 median=$5 interface=$6
-  printf 'candidate=%s host=%s reachable=%s loss_pct=%s median_ms=%s interface=%s\n' \
-    "$name" "${host:-unset}" "$reachable" "$loss" "$median" "$interface"
+  local name=$1 host=$2 reachable=$3 loss=$4 median=$5 interface=$6 problem=${7:-}
+  printf 'candidate=%s host=%s reachable=%s loss_pct=%s median_ms=%s interface=%s%s\n' \
+    "$name" "${host:-unset}" "$reachable" "$loss" "$median" "$interface" "${problem:+ reason=$problem}"
 }
 
 save_lan_probe() {
@@ -108,6 +106,7 @@ save_lan_probe() {
   lan_loss=$probe_loss
   lan_median=$probe_median
   lan_interface=$probe_interface
+  lan_problem=$probe_problem
 }
 
 save_remote_probe() {
@@ -117,25 +116,20 @@ save_remote_probe() {
   remote_interface=$probe_interface
 }
 
-# The LAN candidates whose Sunshine port answers, in order of preference. All are tried at once, so the addresses
-# learned on other networks cost one second together.
-answering_lan_hosts() {
+# The first LAN candidate, in order of preference, whose Sunshine port answers and that is the pinned host (not another
+# device on an old address) becomes LAN_HOST. All ports are tried at once, and an address that answers does not wait
+# for the ones after it.
+probe_lan() {
   local host index
   local -a hosts=() checks=()
   while IFS= read -r host; do
-    "$CONNECT_BIN" -z -G 1 -w 1 "$host" "$SUNSHINE_CONTROL_PORT" >/dev/null 2>&1 &
+    "$CONNECT_BIN" -z -G 1 -w 1 "$host" "$SUNSHINE_CONTROL_PORT" </dev/null >/dev/null 2>&1 &
     checks+=($!)
     hosts+=("$host")
   done < <(diarchy_lan_candidates)
   for (( index = 0; index < ${#hosts[@]}; index++ )); do
-    if wait "${checks[index]}"; then printf '%s\n' "${hosts[index]}"; fi
-  done
-}
-
-# The first answering candidate that is the pinned host (not another device on an old address) becomes LAN_HOST.
-probe_lan() {
-  local host
-  for host in $(answering_lan_hosts); do
+    wait "${checks[index]}" || continue
+    host=${hosts[index]}
     diarchy_route_verify_identity "$host" || continue
     probe_candidate "$host" lan || continue
     LAN_HOST=$host
@@ -244,6 +238,7 @@ lan_reachable=false
 lan_loss=100
 lan_median=unavailable
 lan_interface=unavailable
+lan_problem=
 remote_reachable=false
 remote_loss=100
 remote_median=unavailable
@@ -252,7 +247,7 @@ remote_interface=unavailable
 if (( diagnose )); then
   probe_lan
   probe_remote
-  print_candidate lan "$LAN_HOST" "$lan_reachable" "$lan_loss" "$lan_median" "$lan_interface"
+  print_candidate lan "$LAN_HOST" "$lan_reachable" "$lan_loss" "$lan_median" "$lan_interface" "$lan_problem"
   print_candidate remote "$TAILSCALE_HOST" "$remote_reachable" "$remote_loss" "$remote_median" "$remote_interface"
 elif (( force_lan )); then
   probe_lan
@@ -260,8 +255,21 @@ elif (( force_remote )); then
   probe_remote
 else
   probe_lan
-  if [[ "$lan_reachable" != true ]]; then
+  if [[ "$lan_reachable" != true || -n $lan_problem ]]; then
     probe_remote
+  fi
+fi
+
+# A LAN that cannot carry the audio is left for Tailscale when that works and the LAN was not asked for.
+use_lan=$lan_reachable
+if (( ! force_remote )) && [[ $lan_reachable == true && -n $lan_problem ]]; then
+  problem="the LAN path to $LAN_HOST loses voice-class packets, which carry Moonlight's audio (usually Wi-Fi power saving on the host: see Diarchy's setup checklist)"
+  if (( ! force_lan )) && [[ $remote_reachable == true ]]; then
+    use_lan=false
+    printf 'diarchy-stream: %s; using Tailscale\n' "$problem" >&2
+  else
+    printf 'diarchy-stream: warning: %s; the stream can end after a few seconds. Use another network, a cable or Tailscale\n' \
+      "$problem" >&2
   fi
 fi
 
@@ -273,7 +281,7 @@ if (( force_remote )); then
   loss=$remote_loss
   median=$remote_median
   interface=$remote_interface
-elif [[ "$lan_reachable" == true ]]; then
+elif [[ "$use_lan" == true ]]; then
   route_name=lan
   host=$LAN_HOST
   loss=$lan_loss

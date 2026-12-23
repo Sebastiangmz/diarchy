@@ -32,22 +32,11 @@ if stderr:
 raise SystemExit(int(os.environ.get('FAKE_SSH_EXIT', '0')))
 """
 
-FAKE_PING = """#!/usr/bin/env python3
+FAKE_ROUTE = """#!/usr/bin/env python3
 import os, sys
 if os.environ.get('FAKE_LS_DIR'):
     with open(os.environ['FAKE_LS_OUT'], 'w') as out:
         out.write('\\n'.join(os.listdir(os.environ['FAKE_LS_DIR'])))
-host = sys.argv[-1]
-if host not in os.environ['FAKE_REACHABLE'].split(','):
-    print('4 packets transmitted, 0 packets received, 100.0% packet loss')
-    raise SystemExit(2)
-for index, value in enumerate((3.0, 4.0, 5.0, 6.0), 1):
-    print(f'64 bytes from {host}: icmp_seq={index} ttl=64 time={value} ms')
-print('4 packets transmitted, 4 packets received, 0% packet loss')
-"""
-
-FAKE_ROUTE = """#!/usr/bin/env python3
-import sys
 print(f'   route to: {sys.argv[-1]}')
 print('  interface: en0')
 """
@@ -109,7 +98,7 @@ def run_diarchy_ssh(
 ) -> Result:
     with tempfile.TemporaryDirectory() as temp_dir:
         temp = Path(temp_dir)
-        fakes = {"ssh": FAKE_SSH, "ping": FAKE_PING, "route": FAKE_ROUTE, "nc": FAKE_NC, "keyscan": FAKE_KEYSCAN}
+        fakes = {"ssh": FAKE_SSH, "route": FAKE_ROUTE, "nc": FAKE_NC, "keyscan": FAKE_KEYSCAN}
         for name, body in fakes.items():
             path = temp / name
             path.write_text(body)
@@ -133,7 +122,6 @@ def run_diarchy_ssh(
                 "TMPDIR": str(tmp_dir),
                 "DIARCHY_CONFIG": str(config_path),
                 "SSH_BIN": str(temp / "ssh"),
-                "PING_BIN": str(temp / "ping"),
                 "ROUTE_BIN": str(temp / "route"),
                 "CONNECT_BIN": str(temp / "nc"),
                 "SSH_KEYSCAN_BIN": str(temp / "keyscan"),
@@ -338,18 +326,10 @@ class DiarchySshTests(unittest.TestCase):
             temp = Path(temp_dir)
             tmp_dir = temp / "tmp"
             tmp_dir.mkdir()
-            started = temp / "ping-started"
-            ping = temp / "ping"
-            ping.write_text(
-                "#!/usr/bin/env python3\n"
-                "import os, time\n"
-                f"open({str(started)!r}, 'w').close()\n"
-                "time.sleep(30)\n"
-            )
-            ping.chmod(0o755)
-            # The probe reaches ping only after the TCP check and route lookup pass.
+            started = temp / "probe-started"
+            # The probe reaches the TCP check after the route lookup passed, and stays in it.
             connect = temp / "nc"
-            connect.write_text("#!/bin/sh\nexit 0\n")
+            connect.write_text(f"#!/bin/sh\n: >'{started}'\nexec sleep 30\n")
             connect.chmod(0o755)
             route = temp / "route"
             route.write_text("#!/bin/sh\necho '  interface: utun4'\n")
@@ -362,7 +342,6 @@ class DiarchySshTests(unittest.TestCase):
                     "HOME": str(temp),
                     "TMPDIR": str(tmp_dir),
                     "DIARCHY_CONFIG": str(config_path),
-                    "PING_BIN": str(ping),
                     "CONNECT_BIN": str(connect),
                     "ROUTE_BIN": str(route),
                 }
@@ -378,7 +357,7 @@ class DiarchySshTests(unittest.TestCase):
                 deadline = time.monotonic() + 10
                 while not started.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-                self.assertTrue(started.exists(), "fake ping never started")
+                self.assertTrue(started.exists(), "the fake probe never started")
                 # Signal the whole group, as a terminal Ctrl-C would, so the
                 # blocked probe dies and the script's trap can run.
                 os.killpg(proc.pid, signal.SIGTERM)

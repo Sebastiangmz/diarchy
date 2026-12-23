@@ -109,6 +109,8 @@ Install notes:
 - Streaming needs Sunshine's ports: TCP 47984, 47989, 47990, 48010 and UDP 47998-48000. They lie in Linux's default range
   for outgoing connections, so another program can get one and Streaming then fails to start. The probe step
   `reserve-stream-ports` prints a command (needs root) that reserves them once, also after a reboot.
+- Wi-Fi power saving on the host can lose the audio packets of a stream (seen with an Intel AX211). The probe step
+  `wifi-power-save` prints a command that turns it off for the current network, without root; it costs a little battery.
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.
   The Mac installer removes old `homelab-*` commands and old Home Lab apps in the same way.
 - One host can pair with more than one Mac. A new authorization keeps the earlier ones. To remove a Mac, see
@@ -126,6 +128,8 @@ Diarchy works on a LAN. Tailscale adds a route that works from another network.
 1. Install Tailscale on the Mac and on the host, and sign in on both. Diarchy does not install Tailscale.
 2. In Diarchy Settings, Connection, set the Tailscale address of the host (for example `100.64.0.10`) next to the LAN address.
    Diarchy tries the LAN address first and then the Tailscale address.
+   Some Wi-Fi networks lose the voice traffic class, which Moonlight uses for audio; a stream over such a LAN ends after
+   a few seconds. Streaming then uses the Tailscale address. `diarchy-stream --diagnose` shows `reason=voice-class-lost`.
 3. On a host with `ufw`, allow Lan Mouse on the Tailscale interface. The probe prints the exact command.
    It opens UDP port 4242 to every device in your tailnet. Lan Mouse still needs the paired certificate.
 
