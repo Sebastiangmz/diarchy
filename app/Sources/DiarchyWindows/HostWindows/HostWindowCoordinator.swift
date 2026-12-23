@@ -54,8 +54,12 @@ final class HostWindowCoordinator: HostWindowPresenter {
 
     /// Also for the end of the helper: it returns after 3 s at the latest.
     func giveBackAll() async {
+        // The Host can hold windows that have none here: a `give` that was lost, or a `take` that was answered too late.
+        let handled = Set((open + closing).map(\.address))
+        let left = session.windows.filter { $0.taken && !handled.contains($0.address) }
         for controller in open { controller.apply(.closedByUser) }
         let waited = closing
+        let given = left.map { window in Task { [session] in try? await session.give(window.address) } }
         await withCheckedContinuation { continuation in
             var waiting: CheckedContinuation<Void, Never>? = continuation
             let finish = {
@@ -64,6 +68,7 @@ final class HostWindowCoordinator: HostWindowPresenter {
             }
             Task {
                 for controller in waited { await controller.idle() }
+                for give in given { _ = await give.value }
                 finish()
             }
             Task {
@@ -143,15 +148,12 @@ final class HostWindowCoordinator: HostWindowPresenter {
         let pointer = NSEvent.mouseLocation
         let screen = parent?.screen ?? NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
         guard let area = screen?.visibleFrame else { return }
-        var frame = window.frame
-        frame.size.width = min(frame.width, area.width)
-        frame.size.height = min(frame.height, area.height)
+        var frame = window.frame.fitted(into: area)
         let centre = parent.map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? NSPoint(x: area.midX, y: area.midY)
         // Windows of one place do not hide each other.
         let step = parent == nil ? CGFloat(open.count - 1) * 24 : 0
-        frame.origin.x = max(area.minX, min(centre.x - frame.width / 2 + step, area.maxX - frame.width))
-        frame.origin.y = max(area.minY, min(centre.y - frame.height / 2 - step, area.maxY - frame.height))
-        window.setFrame(frame, display: false)
+        frame.origin = NSPoint(x: centre.x - frame.width / 2 + step, y: centre.y - frame.height / 2 - step)
+        window.setFrame(frame.fitted(into: area), display: false)
     }
 
     /// Watches the connection while there are windows: the session's state and, for a lost stream, a new media connection.

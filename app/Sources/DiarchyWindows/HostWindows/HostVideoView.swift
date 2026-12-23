@@ -16,7 +16,6 @@ final class HostVideoView: NSView {
     private var lift: Task<Void, Never>?
     private let thumbnail = CALayer()
     private var notice: HostNotice?
-    private var pointer = NSCursor.arrow
     private var pointerInPicture = false
     /// Buttons that went down on the picture: a drag and the release belong to the window wherever they end.
     private var pressed: Set<UInt16> = []
@@ -33,8 +32,7 @@ final class HostVideoView: NSView {
         layer?.addSublayer(video)
         addTrackingArea(
             NSTrackingArea(
-                rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
-                owner: self))
+                rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("Window of the host")
@@ -62,8 +60,8 @@ final class HostVideoView: NSView {
 
     // MARK: - Messages over the picture
 
-    func showReconnecting(_ reconnecting: Bool) {
-        setNotice(reconnecting ? HostNotice(message: "Reconnecting…", close: false) : nil)
+    func showWaiting(_ reason: HostWindowState.Wait?) {
+        setNotice(reason.map { HostNotice(message: $0 == .unlock ? "Unlock the host first" : "Reconnecting…", close: false) })
     }
 
     func showFailure(_ message: String) {
@@ -77,7 +75,6 @@ final class HostVideoView: NSView {
         next.frame = bounds
         next.autoresizingMask = [.width, .height]
         addSubview(next)
-        NSCursor.arrow.set()
         NSAccessibility.post(element: next, notification: .layoutChanged)
     }
 
@@ -160,13 +157,11 @@ final class HostVideoView: NSView {
             send?(.pointerLeft)
         }
         pointerInPicture = inside
-        (inside ? pointer : .arrow).set()
     }
 
     override func mouseMoved(with event: NSEvent) { hover(event) }
     override func mouseEntered(with event: NSEvent) { hover(event) }
     override func mouseExited(with event: NSEvent) { hover(event) }
-    override func cursorUpdate(with event: NSEvent) { (pointerInPicture && notice == nil ? pointer : .arrow).set() }
 
     private func press(_ event: NSEvent, _ button: UInt16) {
         let point = location(of: event)
@@ -245,33 +240,6 @@ final class HostVideoView: NSView {
         if phase.contains(.ended) { return .ended }
         if phase.contains(.cancelled) { return .cancelled }
         return .idle
-    }
-
-    // MARK: - The Host's pointer
-
-    func setPointer(_ cursor: RemoteCursor) {
-        pointer = Self.cursor(cursor)
-        if pointerInPicture, notice == nil, window?.isKeyWindow == true { pointer.set() }
-    }
-
-    private static func cursor(_ cursor: RemoteCursor) -> NSCursor {
-        switch cursor {
-        case .arrow: return .arrow
-        case .hidden: return NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
-        case .picture(let hotspotX, let hotspotY, let width, let height, let scale, let pixels):
-            guard let provider = CGDataProvider(data: pixels as CFData),
-                let image = CGImage(
-                    width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGBitmapInfo(
-                        rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
-                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-            else { return .arrow }
-            let points = NSSize(width: CGFloat(width) / CGFloat(scale), height: CGFloat(height) / CGFloat(scale))
-            return NSCursor(
-                image: NSImage(cgImage: image, size: points),
-                hotSpot: NSPoint(x: CGFloat(hotspotX) / CGFloat(scale), y: CGFloat(hotspotY) / CGFloat(scale)))
-        }
     }
 }
 

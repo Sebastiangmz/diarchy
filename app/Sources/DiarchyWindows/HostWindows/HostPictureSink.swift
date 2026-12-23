@@ -11,7 +11,6 @@ final class HostPictureSink: @unchecked Sendable {
         /// The pictures have this size in pixels from now on.
         case size(width: Int, height: Int)
         case title(String)
-        case cursor(RemoteCursor)
         case closed(reason: String)
     }
 
@@ -73,7 +72,6 @@ final class HostPictureSink: @unchecked Sendable {
         switch message {
         case .video(let picture): show(picture)
         case .title(let title): report(.title(title))
-        case .cursor(let cursor): report(.cursor(cursor))
         case .close(let reason): report(.closed(reason: reason))
         default: break
         }
