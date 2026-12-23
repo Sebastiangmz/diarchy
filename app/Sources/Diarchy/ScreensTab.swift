@@ -1,7 +1,7 @@
 import DiarchyCore
 import SwiftUI
 
-/// Screens: which edge of the Mac's screen leads to the host.
+/// Screens: which edge of the Mac's screen leads to the host, and the windows of both computers.
 struct ScreensTab: View {
     @Environment(AppModel.self) private var model
 
@@ -35,6 +35,12 @@ struct ScreensTab: View {
                         InlineMessage(.error, error)
                     }
                 }
+            }
+
+            WindowsSection()
+
+            if model.installRunning {
+                Section { InstallLogView() }
             }
         }
         .formStyle(.grouped)

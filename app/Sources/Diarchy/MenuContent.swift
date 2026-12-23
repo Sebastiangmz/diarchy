@@ -40,6 +40,12 @@ struct MenuContent: View {
 
             Divider()
 
+            if let windows = model.windows {
+                WindowsRow(snapshot: windows)
+
+                Divider()
+            }
+
             VStack(spacing: 2) {
                 MenuRow("Settings…", symbol: "gearshape") { openSettings(.settings) }
                 MenuRow("Diagnostics…", symbol: "stethoscope") { openSettings(.diagnostics) }
@@ -136,16 +142,21 @@ struct MenuContent: View {
 struct MenuRow: View {
     let title: String
     let symbol: String
+    /// Shown at the trailing edge, as in a native menu; whoever owns the shortcut registers it.
+    let shortcut: String?
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
 
-    init(_ title: String, symbol: String, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, shortcut: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
+        self.shortcut = shortcut
         self.action = action
     }
 
     var body: some View {
+        let highlighted = hovering && enabled
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
@@ -153,11 +164,15 @@ struct MenuRow: View {
                     .accessibilityHidden(true)
                 Text(title)
                 Spacer(minLength: 0)
+                if let shortcut {
+                    Text(shortcut)
+                        .opacity(0.6)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .foregroundStyle(hovering ? Color.white : Color.primary)
-            .background(hovering ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .foregroundStyle(highlighted ? Color.white : (enabled ? Color.primary : Color.secondary))
+            .background(highlighted ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

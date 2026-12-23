@@ -12,15 +12,18 @@ import Observation
 ///
 /// The clipboard and files link is independent of the mode: its commands take no part in `working`, so they never
 /// hold a mode change back, and its failures stay in its own row, never in `lastError`.
+///
+/// The windows helper runs whenever the configuration and checklist allow it; it is told so after each change of
+/// them or of the mode.
 @MainActor @Observable
 final class AppModel {
     // MARK: State
 
     /// Editable copy of the configuration; `sshUser` is empty until one is configured.
     var draft = DiarchyConfig(sshUser: "")
-    var checklist: ChecklistResult?
+    var checklist: ChecklistResult? { didSet { configureWindows() } }
     var checklistRunning = false
-    var mode = ModeSnapshot(mode: .off)
+    var mode = ModeSnapshot(mode: .off) { didSet { configureWindows() } }
     var installLog: [String] = []
     /// Bumped by every appended log line. The log is capped, so its length stops changing at the cap; views that
     /// follow the log scroll on this instead.
@@ -55,10 +58,14 @@ final class AppModel {
     var compatibilityMessage: String?
     /// The last answer of `diarchy-link`; `nil` before the first one.
     private(set) var link: LinkSnapshot?
+    /// The windows helper as it last said; `nil` while it is not wanted.
+    private(set) var windows: WindowsHelperSnapshot?
+    /// Keeps the order of what the windows helper is asked to be.
+    private let wantedWindows: AsyncStream<WindowsHelperSettings?>.Continuation
     @ObservationIgnored private var systemEvents: SystemEvents?
 
     /// The configuration as last read from disk; `nil` when there is none (or it cannot be read).
-    private var loadedConfig: DiarchyConfig?
+    private var loadedConfig: DiarchyConfig? { didSet { configureWindows() } }
     /// What `draft` was last synchronised with; a refresh only replaces the draft while nothing was edited.
     private var draftBaseline = DiarchyConfig(sshUser: "")
     /// An action (or refresh) is running; every other action and refresh is ignored meanwhile.
@@ -94,17 +101,36 @@ final class AppModel {
         let connection = ConnectionGate()
         let monitor = ConnectionMonitor(
             paths: paths, runner: runner, onRecovery: { recovered.yield($0) }, connection: connection)
+        let (helperChanges, helperChanged) = AsyncStream.makeStream(of: WindowsHelperSnapshot?.self)
+        let (helperSettings, wantedWindows) = AsyncStream.makeStream(of: WindowsHelperSettings?.self)
+        self.wantedWindows = wantedWindows
+        let helperExecutable = WindowsHelperProcess.executable(in: Bundle.main.bundleURL)
+        let windowsHelper = WindowsHelperController(
+            launch: { try WindowsHelperProcess.launch(executable: helperExecutable, onLine: $0) },
+            onChange: { helperChanged.yield($0) })
         let controller = ModeController(
             paths: paths, runner: runner, agent: HostAgentClient(runner: runner, paths: paths),
             onChange: { continuation.yield($0) },
             windowActivator: MoonlightWindowActivator(
                 runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }),
             screen: { await MacHardware.screenFacts() }, decodesAV1: MacHardware.decodesAV1,
-            beforeStreamRestart: { await monitor.settled() }, connection: connection)
+            beforeStreamRestart: { await monitor.settled() },
+            suspendWindows: { await windowsHelper.suspend(reason: "Streaming is running.") },
+            resumeWindows: { await windowsHelper.resume() }, connection: connection)
         backend = Backend(
             paths: paths, store: ConfigStore(url: paths.configURL, installedLoader: paths.installedConfigLoader),
             runner: runner, controller: controller,
-            link: LinkController(paths: paths, runner: runner), monitor: monitor, connection: connection)
+            link: LinkController(paths: paths, runner: runner), monitor: monitor, connection: connection,
+            windows: windowsHelper)
+        Task {
+            for await wanted in helperSettings { await windowsHelper.configure(wanted) }
+        }
+        Task { [weak self] in
+            for await snapshot in helperChanges {
+                guard let self else { return }
+                self.windows = snapshot
+            }
+        }
         let events = SystemEvents()
         systemEvents = events
         Task {
@@ -257,7 +283,7 @@ final class AppModel {
     func setLinkEnabled(_ enabled: Bool) async {
         guard loadedConfig != nil else { return }
         loadedConfig?.linkEnabled = enabled  // the switch answers at once
-        switch await backend.saveLinkEnabled(enabled, fallback: draft) {
+        switch await backend.saveSwitch(fallback: draft, { $0.linkEnabled = enabled }) {
         case .failure(let error):
             loadedConfig?.linkEnabled = !enabled
             link = LinkSnapshot(installed: true, status: link?.status, error: error.description)
@@ -267,6 +293,45 @@ final class AppModel {
             link = nil  // the last status describes the other switch position
             link = await backend.link.apply(enabled: saved.linkEnabled)
         }
+    }
+
+    // MARK: Windows
+
+    var windowsEnabled: Bool { loadedConfig?.windowsEnabled ?? true }
+
+    /// What the host's probe asks for before windows can be passed.
+    var windowsHostActions: [RequiredAction] {
+        checklist?.probe?.requiredActions.filter { $0.id.hasPrefix("windows-") } ?? []
+    }
+
+    /// The Settings switch. Like the link's, it saves only its own field.
+    func setWindowsEnabled(_ enabled: Bool) async {
+        guard loadedConfig != nil else { return }
+        loadedConfig?.windowsEnabled = enabled  // the switch answers at once
+        switch await backend.saveSwitch(fallback: draft, { $0.windowsEnabled = enabled }) {
+        case .failure(let error):
+            loadedConfig?.windowsEnabled = !enabled
+            lastError = error.description
+        case .success(let saved):
+            draft.windowsEnabled = saved.windowsEnabled
+            draftBaseline.windowsEnabled = saved.windowsEnabled
+        }
+    }
+
+    /// The menu closes first, so that the overview gets the keyboard.
+    func showAllWindows() {
+        isMenuPresented = false
+        Task { await backend.windows.send(.overview) }
+    }
+
+    func giveBackAllWindows() {
+        Task { await backend.windows.send(.giveBackAll) }
+    }
+
+    private func configureWindows() {
+        // A mode change under way says nothing yet; the helper hears its result.
+        guard mode.mode != .transitioning else { return }
+        wantedWindows.yield(WindowsHelperSettings(config: loadedConfig, checklist: checklist, mode: mode.mode))
     }
 
     /// What follows a repair of the connection: a KVM reads the new addresses, and the link row is read again.
@@ -332,6 +397,7 @@ final class AppModel {
             if previous.map(saved.connectionDiffers(from:)) ?? false {
                 // Waited for: the check that follows must not go through the connection to the old address.
                 link = await backend.link.connectionChanged(enabled: saved.linkEnabled)
+                Task { await backend.windows.restart() }  // its own connection still goes to the old address
             } else {
                 Task { await syncLink() }
             }
@@ -417,10 +483,12 @@ final class AppModel {
         await recheck()
     }
 
-    /// After an install, successful or not: the shared connection and the link may still run the replaced files.
+    /// After an install, successful or not: the shared connection, the link and the windows helper may still run the
+    /// replaced files.
     private func restartConnection() async {
         guard let config = await backend.loadConfig() else { return }
         link = await backend.link.restart(enabled: config.linkEnabled)
+        Task { await backend.windows.restart() }
     }
 
     /// Runs `run` with a line sink and appends the lines to `installLog` in the order they arrive.
@@ -715,6 +783,7 @@ private struct Backend: Sendable {
     let monitor: ConnectionMonitor
     /// Held by installs and pairings, whose commands a drop of the shared connection would cut.
     let connection: ConnectionGate
+    let windows: WindowsHelperController
 
     private static let localTimeout: TimeInterval = 20
 
@@ -751,10 +820,12 @@ private struct Backend: Sendable {
         }
     }
 
-    /// Saves only the link switch; `fallback` is the starting point when there is no usable file.
-    func saveLinkEnabled(_ enabled: Bool, fallback: DiarchyConfig) async -> Result<DiarchyConfig, ConfigError> {
+    /// Saves only one switch; `fallback` is the starting point when there is no usable file.
+    func saveSwitch(
+        fallback: DiarchyConfig, _ edit: @Sendable (inout DiarchyConfig) -> Void
+    ) async -> Result<DiarchyConfig, ConfigError> {
         do throws(ConfigError) {
-            return .success(try store.update(fallback: fallback) { $0.linkEnabled = enabled })
+            return .success(try store.update(fallback: fallback, edit))
         } catch {
             return .failure(error)
         }
