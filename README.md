@@ -60,7 +60,8 @@ cross back, all over SSH. So the application does not have to exist on both comp
 
 ### Permissions
 
-macOS asks for these under the name Diarchy. Host windows on the Mac need none of them.
+macOS asks for these under the name Diarchy, and for Screen Recording again from time to time. Host windows on the Mac need
+none of them.
 
 | Permission | Why | Without it |
 |---|---|---|

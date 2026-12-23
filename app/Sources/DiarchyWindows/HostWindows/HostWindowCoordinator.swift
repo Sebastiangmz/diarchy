@@ -6,8 +6,8 @@ import Observation
 @MainActor @Observable
 final class HostWindowCoordinator: HostWindowPresenter {
     private(set) var presented: [String] = []
-    /// Called with the number of open windows after each change: the helper becomes a regular application or goes back.
-    @ObservationIgnored var onChange: ((Int) -> Void)?
+    /// Called after each change of `presented`: the helper becomes a regular application or goes back.
+    @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private let session: any HostSession
     @ObservationIgnored private var open: [HostWindowController] = []
@@ -31,6 +31,15 @@ final class HostWindowCoordinator: HostWindowPresenter {
                 return event
             }
             view.keyUp(with: event)
+            return nil
+        }
+        // Tiling window managers focus a window with a click of their own, at no place at all. One that falls between a
+        // press and its release makes AppKit forget the view, and the button would stay down on the Host.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { event in
+            guard let view = event.window?.firstResponder as? HostVideoView, view.hasLeftButtonDown,
+                event.locationInWindow.x.isFinite
+            else { return event }
+            if event.type == .leftMouseUp { view.mouseUp(with: event) } else { view.mouseDragged(with: event) }
             return nil
         }
     }
@@ -135,7 +144,7 @@ final class HostWindowCoordinator: HostWindowPresenter {
 
     private func changed() {
         presented = open.map(\.address)
-        onChange?(open.count)
+        onChange?()
     }
 
     private func show(_ controller: HostWindowController) {

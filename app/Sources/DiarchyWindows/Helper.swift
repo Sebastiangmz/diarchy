@@ -26,12 +26,22 @@ final class Helper {
     }
 
     func start() {
-        // A regular application only while it has windows: then it is in the Dock and in Command-Tab.
-        hostWindows.onChange = { count in NSApp.setActivationPolicy(count > 0 ? .regular : .accessory) }
+        hostWindows.onChange = { [weak self] in self?.showInDock() }
+        overview.onHide = { [weak self] in self?.showInDock() }
         registerShortcut()
         followStatus()
         followTheMac()
         readCommands()
+    }
+
+    /// A regular application only while it has windows: then it is in the Dock and in Command-Tab. Leaving them takes the
+    /// keyboard from the overview, which would close it, so that waits until it is closed.
+    private func showInDock() {
+        if !hostWindows.presented.isEmpty {
+            NSApp.setActivationPolicy(.regular)
+        } else if !overview.isVisible {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     private func registerShortcut() {

@@ -19,6 +19,9 @@ final class OverviewController {
         set { model.kvm = newValue }
     }
 
+    var isVisible: Bool { panel.isVisible }
+    var onHide: (() -> Void)?
+
     private let model: OverviewModel
     private let images = OverviewImages()
     private let panel = OverviewPanel()
@@ -74,5 +77,6 @@ final class OverviewController {
         guard panel.isVisible else { return }
         panel.orderOut(nil)
         model.close()
+        onHide?()
     }
 }

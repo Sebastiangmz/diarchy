@@ -19,6 +19,7 @@ final class HostVideoView: NSView {
     private var pointerInPicture = false
     /// Buttons that went down on the picture: a drag and the release belong to the window wherever they end.
     private var pressed: Set<UInt16> = []
+    var hasLeftButtonDown: Bool { pressed.contains(272) }
 
     init(terminal: Bool) {
         keys = HostKeyTranslator(terminal: terminal, iso: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO)

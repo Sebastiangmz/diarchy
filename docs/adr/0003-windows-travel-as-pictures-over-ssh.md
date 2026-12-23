@@ -13,9 +13,9 @@ A passed window keeps running where it was opened. The machine that runs it capt
 HEVC in hardware and sends the pictures to the other, which shows them in a window of its own and sends the pointer,
 keys and scrolling back.
 
-Everything travels over SSH with the pinned host key, on two sessions: JSON lines that place windows, and binary
-messages with pictures and input on a connection of its own, so that a file or a large clipboard image does not hold
-a picture back. On the Mac a helper process of the app does the work; on the Host a Python agent places windows on a
+Everything travels over SSH with the pinned host key, on two connections of their own: JSON lines that place windows, and
+binary messages with pictures and input. So a file or a large clipboard image does not hold a picture back, and a reset of
+the shared connection does not send the windows home. On the Mac a helper process of the app does the work; on the Host a Python agent places windows on a
 hidden output (the canvas) and a C engine, built there, captures, encodes, decodes and handles input.
 
 ## Alternatives considered
