@@ -219,7 +219,7 @@ class StreamTests(unittest.TestCase):
 
     def test_start_takes_the_windows_of_a_mac_off_their_canvas_first(self) -> None:
         self._install_sunshine()
-        self._fake_units(set())
+        calls = self._fake_units(set())
         log = self.home / "order"
         for name, variable in (("diarchy-windows", "DIARCHY_WINDOWS_BIN"), ("diarchy-display", "DIARCHY_DISPLAY_BIN")):
             tool = self.home / "fake-bin" / name
@@ -231,8 +231,11 @@ class StreamTests(unittest.TestCase):
             log.unlink(missing_ok=True)
             with self.subTest(monitors=monitors), mock.patch.object(
                     stream.outputs, "list_monitors", return_value=[{"name": name} for name in monitors]):
+                calls.clear()
                 stream.handle(["start"])
                 self.assertEqual(log.read_text().splitlines(), expected)
+                # The display unit first, so a Mac that connects again sees a stream before it takes anything.
+                self.assertEqual(calls[0] == ("start", stream.common.UNIT_STREAM_DISPLAY), len(expected) == 2)
 
     def test_start_failures_and_status_encoder_states(self) -> None:
         sunshine = self.home / ".local/bin/sunshine"

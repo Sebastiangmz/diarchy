@@ -436,6 +436,8 @@ def _give_windows_back() -> None:
         return
     program = common.resolve_bin("DIARCHY_WINDOWS_BIN", str(common.home() / ".local/bin/diarchy-windows"))
     try:
+        # First: from now on a Mac that connects again finds a stream and takes nothing.
+        common.systemctl_user("start", common.UNIT_STREAM_DISPLAY)
         common.run([program, "restore"])
     except AgentError:
         pass

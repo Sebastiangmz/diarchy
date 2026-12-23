@@ -10,10 +10,10 @@ import re
 import signal
 import sys
 import threading
-import traceback
+from functools import partial
 
 from diarchy_host import common
-from diarchy_host.windows import canvas, icons, thumbnails
+from diarchy_host.windows import canvas, icons, log, media, thumbnails
 from diarchy_host.windows.hypr import SHORTCUT_EVENT, HyprError, Hyprland
 from diarchy_host.windows.inhibit import Inhibitor
 from diarchy_host.windows.journal import Journal, own
@@ -25,8 +25,11 @@ _SILENCE_LIMIT = 12.0
 _UNCLAIMED_AFTER = 10.0
 _CANVAS_LINGERS = 5.0
 _POLL = 0.5  # size, focus, lock and Streaming change without an event
+_IDLE_POLL = 5.0  # while nothing is away; events cover the rest
 _PUBLISH_APART = 0.1
+_TITLES_APART = 1.0  # a terminal with a spinner in its title would fill the line to the Mac
 _STREAMING_EVERY = 2.0
+_END_RETRY = 1.0
 _PICTURES_AT_ONCE = 6
 _ADDRESS = re.compile(r"0x[0-9a-f]{1,16}")
 
@@ -91,6 +94,20 @@ def _size(request: dict) -> tuple[int, int, int]:
             _number(request, "scale", range(1, 3)))
 
 
+def _untitled(state: dict) -> dict:
+    return {**state, "windows": [{**window, "title": ""} for window in state["windows"]]}
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 class Control:
     def __init__(self, hypr: Hyprland, journal: Journal, output_descriptor: int) -> None:
         self.hypr = hypr
@@ -106,12 +123,23 @@ class Control:
         self.streaming = False
         self.last_heard = self.loop.time()
         self.published: dict | None = None
+        self.published_at = 0.0
         self.empty_since: dict[int, float] = {}  # by the scale of a canvas without windows
         self.input = bytearray()
+        self.dismissed = asyncio.Event()  # another process wants the windows: a new channel, or `restore`
+        self.taken_over = False
 
     def end(self, restore: bool = True) -> None:
         if not self.ended.done():
             self.ended.set_result(restore)
+
+    def signalled(self, number: int) -> None:
+        """SIGUSR1 comes from a newer channel, which takes the windows over as they are; SIGTERM from `restore`."""
+        if number == signal.SIGUSR1:
+            self.taken_over = True
+        if number in (signal.SIGUSR1, signal.SIGTERM):
+            self.dismissed.set()
+        self.end(number != signal.SIGUSR1)
 
     def _start(self, coroutine) -> None:
         task = self.loop.create_task(coroutine)
@@ -121,7 +149,7 @@ class Control:
     def _finished(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            traceback.print_exception(task.exception())
+            log("a task failed", task.exception())
             self.end()
 
     def _read(self, descriptor: int) -> None:
@@ -148,7 +176,7 @@ class Control:
         except ValueError:
             request = None
         if not isinstance(request, dict) or type(request.get("id")) is not int:
-            print("diarchy-windows: ignored a line that is no request", file=sys.stderr, flush=True)
+            log("ignored a line that is no request")
             return
         self._start(self._answer(request))
 
@@ -158,10 +186,10 @@ class Control:
         except Refused as error:
             failure = {"code": error.code, "message": error.message}
         except HyprError as error:
-            print(f"diarchy-windows: {request.get('do')}: {error}", file=sys.stderr, flush=True)
+            log(f"{request.get('do')}: {error}")
             failure = {"code": "hyprland", "message": "The host's window manager did not do it. Try again."}
-        except Exception:  # noqa: BLE001 - one broken request must not end the channel and move every window
-            traceback.print_exc()
+        except Exception as error:  # noqa: BLE001 - one broken request must not end the channel and move every window
+            log(f"{request.get('do')} failed", error)
             failure = {"code": "internal", "message": "The host could not do it. Try again."}
         else:
             self.output.send({"id": request["id"], "ok": True, **result})
@@ -192,7 +220,7 @@ class Control:
         try:
             self._publish()
         except HyprError as error:
-            print(f"diarchy-windows: {error}", file=sys.stderr, flush=True)
+            log(str(error))
 
     async def _hello(self, request: dict) -> dict:
         """The first one opens the channel; a later one brings the screens of the Mac after they changed."""
@@ -203,17 +231,20 @@ class Control:
                   "streaming": self.streaming}
         if request.get("protocol") == PROTOCOL and not self.greeted:
             self.greeted = True
-            self._bind_shortcut()
+            self._set_up_hyprland()
             self.loop.call_later(_UNCLAIMED_AFTER, lambda: self._start(self._return_unclaimed()))
             self._start(self._watch())
         return answer
 
-    def _bind_shortcut(self) -> None:
-        """The channel works without it, so a refusal is only reported."""
-        try:
-            self.hypr.bind_shortcut()
-        except HyprError as error:
-            print(f"diarchy-windows: {error}", file=sys.stderr, flush=True)
+    def _set_up_hyprland(self) -> None:
+        """What the channel needs set in Hyprland, at its start and after a reload, which drops it. It works without,
+        so a refusal is only reported."""
+        keyboard = "hl-virtual-keyboard-" + media.engine_path().name
+        for step in (self.hypr.bind_shortcut, partial(self.hypr.release_keys_on_close, keyboard)):
+            try:
+                step()
+            except HyprError as error:
+                log(str(error))
 
     async def _in_thread(self, function, *arguments):
         """For slow work. A daemon thread, unlike the loop's pool, never delays the end of the process."""
@@ -241,7 +272,9 @@ class Control:
         return await done
 
     async def _streaming_now(self) -> bool:
-        return await self._in_thread(common.unit_running, common.UNIT_STREAM_SUNSHINE)
+        # The display unit runs first and places its output, so it counts too.
+        units = (common.UNIT_STREAM_SUNSHINE, common.UNIT_STREAM_DISPLAY)
+        return await self._in_thread(lambda: any(common.unit_running(unit) for unit in units))
 
     def _refuse_when_closed(self) -> None:
         if self.hypr.locked():
@@ -251,6 +284,7 @@ class Control:
 
     async def _place(self, request: dict) -> dict:
         address, (width, height, scale) = _address(request), _size(request)
+        self.streaming = await self._streaming_now()  # the last look can be seconds old
         self._refuse_when_closed()
         placement = await self.desk.take(address, width, height, scale)
         self.inhibitor.hold(True)
@@ -330,11 +364,14 @@ class Control:
                 *lines, buffer = (buffer + data).split(b"\n")
                 for line in lines:
                     name, _, value = line.decode(errors="replace").partition(">>")
-                    if name == "configreloaded" and self.greeted:
-                        self.desk.apply_props()
-                        self._bind_shortcut()
-                    elif name == "custom" and value == SHORTCUT_EVENT and self.greeted:
-                        self._send_requested()
+                    try:
+                        if name == "configreloaded" and self.greeted:
+                            self._set_up_hyprland()
+                            self.desk.apply_props()
+                        elif name == "custom" and value == SHORTCUT_EVENT and self.greeted:
+                            self._send_requested()
+                    except HyprError as error:  # one refused call must not end the channel
+                        log(str(error))
                     self.changed.set()
         finally:
             connection.close()
@@ -348,30 +385,35 @@ class Control:
 
     async def _watch(self) -> None:
         streaming_seen = self.loop.time()
+        held_back = None  # how long a list that only differs in titles still has to wait
         while True:
+            away = self.desk.held or self.desk.owed or self.desk.canvases.sizes
+            poll = _POLL if away else _IDLE_POLL
             try:
-                await asyncio.wait_for(self.changed.wait(), _POLL)
+                await asyncio.wait_for(self.changed.wait(), min(poll, held_back or poll))
             except TimeoutError:
                 pass
             if self.ended.done():  # before Python 3.12, `wait_for` can swallow the cancel of the shutdown
                 return
             self.changed.clear()
-            if self.loop.time() - streaming_seen >= _STREAMING_EVERY:
+            if self.loop.time() - streaming_seen >= (_STREAMING_EVERY if away else _IDLE_POLL):
                 self.streaming = await self._streaming_now()
                 streaming_seen = self.loop.time()
             try:
                 async with self.lock:
                     await self._tidy()
-                self._publish()
+                held_back = self._publish()
             except HyprError as error:  # a window that closes mid-way; the next look sorts it out
-                print(f"diarchy-windows: {error}", file=sys.stderr, flush=True)
+                log(str(error))
             await asyncio.sleep(_PUBLISH_APART)
 
     async def _tidy(self) -> None:
+        for address in list(self.desk.owed):
+            self.desk.try_give(address)
         if self.streaming:  # the Mac takes everything back first; this is for one that did not
             for address in list(self.desk.held):
-                self.desk.give(address)
-                self.output.send({"event": "gone", "address": address, "reason": "moved"})
+                if self.desk.try_give(address):
+                    self.output.send({"event": "gone", "address": address, "reason": "moved"})
         for event in await self.desk.reconcile():
             self.output.send(event)
         self.inhibitor.hold(bool(self.desk.held))
@@ -379,7 +421,7 @@ class Control:
 
     def _remove_left_canvases(self) -> None:
         """A canvas goes a while after its last window left, so that one that comes back finds it."""
-        if not self.desk.canvases.sizes:
+        if not self.desk.canvases.sizes or not self.desk.has_screen():
             return
         now = self.loop.time()
         self.empty_since = {scale: self.empty_since.get(scale, now) for scale in self.desk.canvases.empty()}
@@ -387,7 +429,9 @@ class Control:
             if self.streaming or now - since >= _CANVAS_LINGERS:
                 self.desk.canvases.remove(scale)
 
-    def _publish(self) -> None:
+    def _publish(self) -> float | None:
+        """Sends the list of windows when it changed. A change of titles only waits until `_TITLES_APART` after the
+        last list; the time left of that is returned."""
         monitors = {monitor["id"]: monitor["name"] for monitor in self.hypr.monitors()}
         active = self.hypr.active_address()
         state = {
@@ -395,15 +439,21 @@ class Control:
                         for client in self.hypr.clients() if listed(client)],
             "locked": self.hypr.locked(), "streaming": self.streaming,
         }
-        if state != self.published:
-            self.published = state
-            self.output.send({"event": "windows", **state})
+        if state == self.published:
+            return None
+        if self.published and _untitled(state) == _untitled(self.published):
+            left = self.published_at + _TITLES_APART - self.loop.time()
+            if left > 0:
+                return left
+        self.published, self.published_at = state, self.loop.time()
+        self.output.send({"event": "windows", **state})
+        return None
 
     async def _return_unclaimed(self) -> None:
         async with self.lock:
             for address, placement in list(self.desk.held.items()):
                 if placement is None:
-                    self.desk.give(address)
+                    self.desk.try_give(address)
         self.changed.set()
 
     async def _silence(self) -> None:
@@ -428,16 +478,30 @@ class Control:
             await asyncio.gather(*tasks, return_exceptions=True)
             self.inhibitor.hold(False)
             if restore:
-                self.restore()
+                await self._give_everything_back()
             self.output.close()
+
+    async def _give_everything_back(self) -> None:
+        """At the end of the channel. Without a screen, or while Hyprland refuses, the windows would stay where nobody
+        sees them: wait and try again. The lock stays ours, so a new channel can still take them over."""
+        while not self.taken_over:
+            try:
+                if not self.desk.journal.windows or self.desk.has_screen():
+                    self.restore()
+            except HyprError as error:
+                log(str(error))
+            if not self.desk.journal.windows or self.dismissed.is_set() or not _alive(self.hypr.instance.pid):
+                return
+            try:
+                await asyncio.wait_for(self.dismissed.wait(), _END_RETRY)
+            except TimeoutError:
+                pass
 
     def _adopt_canvases(self) -> None:
         """Canvases of an earlier channel keep their size, so that its windows stay where they are."""
         for monitor in self.hypr.monitors():
-            scale = canvas.scale_of(monitor["name"])
-            if scale:
-                factor = monitor.get("scale") or 1
-                self.desk.canvases.sizes[scale] = (round(monitor["width"] / factor), round(monitor["height"] / factor))
+            if canvas.scale_of(monitor["name"]):
+                self.desk.canvases.adopt(monitor)
 
     def restore(self) -> None:
         """Every window back, the canvases and the shortcut gone."""
@@ -445,33 +509,31 @@ class Control:
             try:
                 step()
             except HyprError as error:
-                print(f"diarchy-windows: {error}", file=sys.stderr, flush=True)
-            except Exception:  # noqa: BLE001 - also a bug must not skip the steps that follow
-                traceback.print_exc()
+                log(str(error))
+            except Exception as error:  # noqa: BLE001 - also a bug must not skip the steps that follow
+                log("giving back failed", error)
 
 
 async def run(hypr: Hyprland) -> None:
     loop = asyncio.get_running_loop()
     control: Control | None = None
-    early: list[bool] = []
+    early: list[int] = []
 
-    def stop(restore: bool) -> None:
+    def signalled(number: int) -> None:
         if control is None:
-            early.append(restore)
+            early.append(number)
         else:
-            control.end(restore)
+            control.signalled(number)
 
-    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        loop.add_signal_handler(number, stop, True)
-    # A newer channel takes the journal over: leave the windows where they are.
-    loop.add_signal_handler(signal.SIGUSR1, stop, False)
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGUSR1):
+        loop.add_signal_handler(number, signalled, number)
     descriptor = await own(hypr.instance.runtime, signal.SIGUSR1)
     try:
         journal = Journal(hypr.instance.runtime, hypr.instance.signature)
         journal.load()
         control = Control(hypr, journal, sys.stdout.fileno())
-        for restore in early:
-            control.end(restore)
+        for number in early:
+            control.signalled(number)
         await control.serve(sys.stdin.fileno())
     finally:
         os.close(descriptor)

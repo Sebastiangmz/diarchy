@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from diarchy_host import common
+from diarchy_host.windows import toplevels
 
 REQUEST_TIMEOUT = 2.0
 SHORTCUT_EVENT = "diarchy-send"
@@ -59,6 +60,7 @@ class Hyprland:
     def __init__(self, instance: Instance) -> None:
         self.instance = instance
         self._lua: bool | None = None
+        self._captured: dict[str, bool] = {}  # by `stableId` of an X11 window: whether it can be captured
 
 
     def request(self, command: str) -> str:
@@ -93,7 +95,17 @@ class Hyprland:
         return connection
 
     def clients(self) -> list[dict]:
-        return [client for client in self.query("clients") if client.get("mapped", True)]
+        """The windows, without the X11 menus and tooltips, which only work on the Host's screen."""
+        found = [client for client in self.query("clients") if client.get("mapped", True)]
+        unknown = [client["stableId"] for client in found
+                   if client.get("xwayland") and client["stableId"] not in self._captured]
+        if unknown:
+            try:
+                listed = toplevels.identifiers(self.instance.runtime / self.instance.wl_socket, REQUEST_TIMEOUT)
+            except OSError as error:
+                raise HyprError(f"Hyprland does not list its windows: {error}") from error
+            self._captured.update((identifier, identifier in listed) for identifier in unknown)
+        return [client for client in found if not client.get("xwayland") or self._captured[client["stableId"]]]
 
     def client(self, address: str) -> dict | None:
         return next((client for client in self.clients() if client["address"] == address), None)
@@ -225,6 +237,15 @@ class Hyprland:
         return [bind for bind in self.query("binds")
                 if bind.get("modmask") == _SHORTCUT_MODS and not bind.get("submap")
                 and (str(bind.get("key", "")).lower() == _SHORTCUT_KEY or bind.get("keycode") == _SHORTCUT_CODE)]
+
+    def release_keys_on_close(self, keyboard: str) -> None:
+        """Keys that the virtual keyboard `keyboard` still holds are released when it goes, as when its program is
+        killed. Without this an application repeats such a key until it loses the focus. A reload drops it."""
+        option = "release_pressed_on_close"
+        if self.lua:
+            self._expect_ok(f"eval hl.device({{ name = {lua_text(keyboard)}, {option} = true }})")
+        else:
+            self._expect_ok(f"keyword device[{keyboard}]:{option} 1")
 
     def bind_shortcut(self) -> None:
         """Super + Shift + H, only while nothing else has it. No configuration file changes."""

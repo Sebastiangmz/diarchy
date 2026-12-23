@@ -6,12 +6,10 @@ runs one change at a time.
 from __future__ import annotations
 
 import asyncio
-import sys
-import traceback
 from contextlib import contextmanager
 from typing import Iterator
 
-from diarchy_host.windows import canvas
+from diarchy_host.windows import canvas, log
 from diarchy_host.windows.hypr import HyprError, Hyprland
 from diarchy_host.windows.journal import Journal
 
@@ -76,6 +74,7 @@ class Desk:
         self.screens: list[dict] = []
         # What the Mac shows, by address. `None`: left by an earlier channel and not taken again yet.
         self.held: dict[str, dict | None] = {address: None for address in journal.windows}
+        self.owed: set[str] = set()  # windows that Hyprland did not give back yet
 
     def _client(self, address: str) -> dict | None:
         return self.hypr.client(address)
@@ -91,10 +90,16 @@ class Desk:
         monitor = outputs.get(client["monitor"])
         return monitor if monitor and canvas.scale_of(monitor["name"]) else None
 
+    def _real_monitors(self) -> list[dict]:
+        return [monitor for monitor in self.hypr.monitors()
+                if not canvas.scale_of(monitor["name"]) and monitor["name"] != "FALLBACK"]
+
+    def has_screen(self) -> bool:
+        return bool(self._real_monitors())
+
     def _main_monitor(self) -> dict:
         """The screen the user works on: the focused one, else the laptop panel, else the first."""
-        real = [monitor for monitor in self.hypr.monitors()
-                if not canvas.scale_of(monitor["name"]) and monitor["name"] != "FALLBACK"]
+        real = self._real_monitors()
         if not real:
             raise HyprError("the host has no screen")
         focused = next((monitor for monitor in real if monitor.get("focused")), None)
@@ -106,7 +111,9 @@ class Desk:
         return {
             "toplevel": client["stableId"], "workspace": _selector(client["workspace"]),
             "monitor": monitor["name"] if monitor else None, "floating": client["floating"],
-            "at": client["at"], "size": client["size"], "fullscreen": client["fullscreen"],
+            # Within its screen: screens can move in the layout while the window is away.
+            "at": [client["at"][0] - monitor["x"], client["at"][1] - monitor["y"]] if monitor else None,
+            "size": client["size"], "fullscreen": client["fullscreen"],
             "fullscreen_client": client.get("fullscreenClient", 0), "pinned": client["pinned"],
             "group": client.get("grouped", []),
         }
@@ -117,19 +124,31 @@ class Desk:
         return other is None or (window is not None and window["fullscreen"] > 0
                                  and window["workspace"]["id"] == other["workspace"]["id"])
 
+    def _on_canvas(self, point: tuple[int, int]) -> bool:
+        return any(canvas.scale_of(monitor["name"]) and canvas.box(monitor).contains(*point)
+                   for monitor in self.hypr.monitors())
+
     @contextmanager
     def _keeping_focus(self, leaving: str | None = None) -> Iterator[None]:
-        """Give the focus and the pointer back to where they were, unless that was the window `leaving`, or the focus
-        would end the fullscreen that `leaving` gets back."""
+        """Give the focus and the pointer back to where they were. `leaving` is a window that this change takes to
+        another screen: the focus does not follow it, and neither focus nor pointer stay on a canvas because of it.
+        Nor is the focus given back when that would end the fullscreen that `leaving` gets back."""
         before, cursor = self.hypr.active_address(), self.hypr.cursor()
         yield
-        after = self.hypr.active_address()
-        if before and before != leaving and after != before and not self._covers(leaving, before):
+        stranded = before is None or before == leaving
+        if not stranded and self.hypr.active_address() != before and not self._covers(leaving, before):
             self.hypr.focus(before)
-        focused = next((monitor for monitor in self.hypr.monitors() if monitor.get("focused")), None)
-        if focused and canvas.scale_of(focused["name"]) and (before is None or before == leaving):
-            self.hypr.focus_monitor(self._main_monitor()["name"])
-        if self.hypr.cursor() != cursor:
+        if stranded:
+            focused = next((monitor for monitor in self.hypr.monitors() if monitor.get("focused")), None)
+            if focused and canvas.scale_of(focused["name"]):
+                self.hypr.focus_monitor(self._main_monitor()["name"])
+        now = self.hypr.cursor()
+        if self._on_canvas(cursor):
+            if not self._on_canvas(now):
+                return  # the engine or the user brought it home meanwhile
+            if stranded:
+                cursor = canvas.box(self._main_monitor()).middle
+        if now != cursor:
             self.hypr.move_cursor(*cursor)
 
     async def _canvas(self, scale: int, request: tuple[int, int]) -> dict:
@@ -192,13 +211,15 @@ class Desk:
         if client is None or client.get("class") == VIEWER_CLASS:
             raise _gone()
         new = address not in self.held
+        self.owed.discard(address)  # the Mac wants it again
         try:
             monitor = await self._canvas(scale, (width, height))
             if not self._same(client, self.journal.windows.get(address)):
                 self.journal.put(address, self._saved(client, self._outputs()))
             self.held.setdefault(address, None)
-            with self._keeping_focus(leaving=address):
-                if client["monitor"] != monitor["id"]:
+            moves = client["monitor"] != monitor["id"]
+            with self._keeping_focus(leaving=address if moves else None):
+                if moves:
                     self._to_canvas(client, monitor)
                 elif client["fullscreen"]:
                     self.hypr.set_fullscreen(address, 0, client.get("fullscreenClient") or 2)
@@ -217,15 +238,17 @@ class Desk:
 
     def forget(self, address: str) -> None:
         self.held.pop(address, None)
+        self.owed.discard(address)
         self.journal.remove(address)
 
     def _restore(self, client: dict, entry: dict) -> None:
         address = client["address"]
+        # Before anything changes: without a screen this fails, and the window stays whole on its canvas.
+        monitors = {monitor["name"] for monitor in self._real_monitors()}
+        home = entry["monitor"] if entry["monitor"] in monitors else self._main_monitor()["name"]
         if client["fullscreen"] or client.get("fullscreenClient"):
             self.hypr.set_fullscreen(address, 0, 0)
         self.hypr.set_props(address, {prop: "unset" for prop in _PROPS})
-        monitors = {monitor["name"] for monitor in self.hypr.monitors() if not canvas.scale_of(monitor["name"])}
-        home = entry["monitor"] if entry["monitor"] in monitors else self._main_monitor()["name"]
         workspace = entry["workspace"]
         existed = any(_selector(known) == workspace for known in self.hypr.workspaces())
         self.hypr.move_to_workspace(address, workspace)
@@ -235,9 +258,11 @@ class Desk:
             self.hypr.set_floating(address, True)
             if entry["size"]:
                 self.hypr.resize(address, *entry["size"])
-            if entry["at"]:
-                self.hypr.move(address, *entry["at"])
-            else:
+            moved = self._client(address)
+            screen = self._outputs().get(moved["monitor"]) if moved else None
+            if entry["at"] and screen and screen["name"] == entry["monitor"]:
+                self.hypr.move(address, screen["x"] + entry["at"][0], screen["y"] + entry["at"][1])
+            else:  # its screen is gone: the old place may be on none
                 self.hypr.center(address)
         else:
             self.hypr.set_floating(address, False)
@@ -251,18 +276,34 @@ class Desk:
             self.hypr.join_group(address, member)
 
     def give(self, address: str) -> None:
-        """Back where it was. A window that is not away stays as it is."""
-        entry = self.journal.windows.get(address)
-        client = self._client(address)
-        if client is not None:
-            on_canvas = self._canvas_of(client, self._outputs())
-            with self._keeping_focus(leaving=address):
-                if self._same(client, entry):
-                    self._restore(client, entry)
-                elif on_canvas:
-                    self._evict(client)
+        """Back where it was. A window that is not away stays as it is. One that Hyprland does not move is owed."""
+        try:
+            entry = self.journal.windows.get(address)
+            client = self._client(address)
+            if client is not None:
+                same = self._same(client, entry)
+                if same or self._canvas_of(client, self._outputs()):
+                    with self._keeping_focus(leaving=address):
+                        if same:
+                            self._restore(client, entry)
+                        else:
+                            self._evict(client)
+        except HyprError:
+            self.owed.add(address)
+            raise
         # Only now: a window that Hyprland did not move is still away.
         self.forget(address)
+
+    def try_give(self, address: str) -> bool:
+        """`give` for when nobody asked. It is tried again later; only the first failure is reported."""
+        known = address in self.owed
+        try:
+            self.give(address)
+        except HyprError as error:
+            if not known:
+                log(f"a window did not go back: {error}")
+            return False
+        return True
 
     def _evict(self, client: dict) -> None:
         """A window that does not belong on a canvas goes to the screen the user works on."""
@@ -273,16 +314,17 @@ class Desk:
         """Every window back, also the ones only the journal knows. One that fails does not keep the others."""
         for address in list({*self.held, *self.journal.windows}):
             try:
-                self.give(address)
-            except Exception:  # noqa: BLE001 - also a bug must not keep the other windows away
-                print("diarchy-windows: a window did not go back", file=sys.stderr, flush=True)
-                traceback.print_exc()
+                self.try_give(address)
+            except Exception as error:  # noqa: BLE001 - also a bug must not keep the other windows away
+                log("a window did not go back", error)
 
     def release_canvases(self) -> None:
         """Before the canvases go: whatever is still on one moves to a real screen."""
         outputs = self._outputs()
         for client in self.hypr.clients():
-            if self._canvas_of(client, outputs):
+            monitor = self._canvas_of(client, outputs)
+            # Other workspaces that are there for lack of a screen keep their windows; Hyprland moves them along.
+            if monitor and client["workspace"].get("id") == self.canvases.own_workspace(monitor):
                 with self._keeping_focus(leaving=client["address"]):
                     self._evict(client)
         for scale in self.canvases.empty():
@@ -297,6 +339,9 @@ class Desk:
     async def reconcile(self) -> list[dict]:
         """Bring the canvases back in order and report what the Mac has to know: `opened` and `gone` events."""
         events: list[dict] = []
+        # Hyprland has put every workspace on the canvas then. Nothing there is new, and nothing can go anywhere.
+        if not self.has_screen():
+            return events
         for monitor in self.hypr.monitors():
             if canvas.scale_of(monitor["name"]) and not self.canvases.is_in_place(monitor):
                 self.canvases.restore_place(monitor)
@@ -315,6 +360,8 @@ class Desk:
         for address, client in clients.items():
             monitor = self._canvas_of(client, outputs)
             if monitor is None or address in self.held:
+                continue
+            if client["workspace"].get("id") != self.canvases.own_workspace(monitor):
                 continue
             if client.get("class") == VIEWER_CLASS or not self.held:
                 with self._keeping_focus(leaving=address):
