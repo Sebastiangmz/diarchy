@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import common, gpu, outputs, power, sunshine_ports
 from .common import AgentError
+from .windows import canvas
 
 PIN_RE = re.compile(r"[0-9]{4}")
 NAME_RE = re.compile(r"[A-Za-z0-9 ._-]{1,40}")
@@ -411,6 +412,7 @@ def _start(options: Options) -> dict:
         _stop_units(common.UNIT_KVM)
     try:
         display_changed = _save_display(options)
+        _give_windows_back()
         output = _display_output("reconcile")
         _, conf_changed = _pin_conf(output, options.audio)
         # `start` would not make running units read the new display or conf.
@@ -425,6 +427,20 @@ def _start(options: Options) -> dict:
         raise
     encoder, codecs, warning = _logged_capabilities(config.check_timeout)
     return {"service_active": True, "encoder": encoder, "codecs": codecs, "output": output, "warning": warning}
+
+
+def _give_windows_back() -> None:
+    """A canvas counts as a monitor and moves the start of the layout. The Mac gives its windows back before it asks for a
+    stream; this is for a Mac that could not. Best effort: the agent of the windows does the same once it sees the stream."""
+    if {monitor.get("name") for monitor in outputs.list_monitors() or []}.isdisjoint(canvas.NAMES.values()):
+        return
+    program = common.resolve_bin("DIARCHY_WINDOWS_BIN", str(common.home() / ".local/bin/diarchy-windows"))
+    try:
+        # First: from now on a Mac that connects again finds a stream and takes nothing.
+        common.systemctl_user("start", common.UNIT_STREAM_DISPLAY)
+        common.run([program, "restore"])
+    except AgentError:
+        pass
 
 
 def _start_units(action: str, *units: str) -> None:

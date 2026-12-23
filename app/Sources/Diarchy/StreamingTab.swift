@@ -176,9 +176,7 @@ struct StreamingTab: View {
                     InlineMessage(.success, "No pending actions for streaming.")
                 }
             } else {
-                ForEach(model.streamingActions, id: \.id) { action in
-                    actionRow(action)
-                }
+                ForEach(model.streamingActions, id: \.id) { RequiredActionRow(action: $0) }
             }
         } header: {
             HStack {
@@ -194,31 +192,4 @@ struct StreamingTab: View {
         }
     }
 
-    private func actionRow(_ action: RequiredAction) -> some View {
-        let isRequired = action.severity == .required
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: isRequired ? "exclamationmark.triangle.fill" : "info.circle")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isRequired ? Color.orange : Color.secondary)
-                    .accessibilityHidden(true)
-                Text(action.title)
-                    .font(.body.weight(isRequired ? .semibold : .regular))
-                Spacer()
-                Text(isRequired ? "Required" : "Recommended")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text(action.reason)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .top, spacing: 8) {
-                CodeBlock(text: action.command)
-                CopyButton(text: action.command)
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .contain)
-    }
 }

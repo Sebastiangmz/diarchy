@@ -10,7 +10,7 @@ diarchy_config_load() {
     local _hlc_header='# Managed by Diarchy'
     local _hlc_line _hlc_number=0 _hlc_key _hlc_value
     local _hlc_file _hlc_regex='^([A-Z0-9_]+)=(.*)$'
-    local _hlc_keys='DIARCHY_SSH_USER DIARCHY_LAN_HOST DIARCHY_TAILSCALE_HOST DIARCHY_SSH_PORT DIARCHY_SSH_IDENTITY_FILE DIARCHY_HOST_KEY_ALIAS DIARCHY_KVM_SIDE DIARCHY_HOST_FINGERPRINT DIARCHY_STREAM_RESOLUTION DIARCHY_STREAM_FPS DIARCHY_STREAM_OVERLAY DIARCHY_STREAM_OUTPUT DIARCHY_STREAM_DISPLAY DIARCHY_STREAM_AUDIO DIARCHY_STREAM_CODEC DIARCHY_LINK'
+    local _hlc_keys='DIARCHY_SSH_USER DIARCHY_LAN_HOST DIARCHY_TAILSCALE_HOST DIARCHY_SSH_PORT DIARCHY_SSH_IDENTITY_FILE DIARCHY_HOST_KEY_ALIAS DIARCHY_KVM_SIDE DIARCHY_HOST_FINGERPRINT DIARCHY_STREAM_RESOLUTION DIARCHY_STREAM_FPS DIARCHY_STREAM_OVERLAY DIARCHY_STREAM_OUTPUT DIARCHY_STREAM_DISPLAY DIARCHY_STREAM_AUDIO DIARCHY_STREAM_CODEC DIARCHY_LINK DIARCHY_WINDOWS'
     local _hlc_seen_DIARCHY_SSH_USER=0 _hlc_seen_DIARCHY_LAN_HOST=0
     local _hlc_seen_DIARCHY_TAILSCALE_HOST=0 _hlc_seen_DIARCHY_SSH_PORT=0
     local _hlc_seen_DIARCHY_SSH_IDENTITY_FILE=0 _hlc_seen_DIARCHY_HOST_KEY_ALIAS=0
@@ -18,7 +18,7 @@ diarchy_config_load() {
     local _hlc_seen_DIARCHY_STREAM_RESOLUTION=0 _hlc_seen_DIARCHY_STREAM_FPS=0
     local _hlc_seen_DIARCHY_STREAM_OVERLAY=0 _hlc_seen_DIARCHY_STREAM_OUTPUT=0
     local _hlc_seen_DIARCHY_STREAM_DISPLAY=0 _hlc_seen_DIARCHY_STREAM_AUDIO=0
-    local _hlc_seen_DIARCHY_STREAM_CODEC=0 _hlc_seen_DIARCHY_LINK=0
+    local _hlc_seen_DIARCHY_STREAM_CODEC=0 _hlc_seen_DIARCHY_LINK=0 _hlc_seen_DIARCHY_WINDOWS=0
     local _hlc_k
     for _hlc_k in $_hlc_keys; do
         local "_hlc_file_$_hlc_k=" "_hlc_value_$_hlc_k="
@@ -78,6 +78,7 @@ diarchy_config_load() {
                 DIARCHY_STREAM_AUDIO) [[ $_hlc_seen_DIARCHY_STREAM_AUDIO -eq 1 ]] && { _hlc_fail "line $_hlc_number: duplicate key $_hlc_key"; return 1; } ; _hlc_seen_DIARCHY_STREAM_AUDIO=1 ;;
                 DIARCHY_STREAM_CODEC) [[ $_hlc_seen_DIARCHY_STREAM_CODEC -eq 1 ]] && { _hlc_fail "line $_hlc_number: duplicate key $_hlc_key"; return 1; } ; _hlc_seen_DIARCHY_STREAM_CODEC=1 ;;
                 DIARCHY_LINK) [[ $_hlc_seen_DIARCHY_LINK -eq 1 ]] && { _hlc_fail "line $_hlc_number: duplicate key $_hlc_key"; return 1; } ; _hlc_seen_DIARCHY_LINK=1 ;;
+                DIARCHY_WINDOWS) [[ $_hlc_seen_DIARCHY_WINDOWS -eq 1 ]] && { _hlc_fail "line $_hlc_number: duplicate key $_hlc_key"; return 1; } ; _hlc_seen_DIARCHY_WINDOWS=1 ;;
             esac
             if [[ "$_hlc_value" == *\"* || "$_hlc_value" == *\'* ]]; then
                 _hlc_fail 'quoted values are not allowed'
@@ -115,6 +116,7 @@ diarchy_config_load() {
                 DIARCHY_STREAM_AUDIO) _hlc_value=1 ;;
                 DIARCHY_STREAM_CODEC) _hlc_value=auto ;;
                 DIARCHY_LINK) _hlc_value=1 ;;
+                DIARCHY_WINDOWS) _hlc_value=1 ;;
             esac
         fi
         printf -v "_hlc_value_$_hlc_k" '%s' "$_hlc_value"
@@ -136,6 +138,7 @@ diarchy_config_load() {
     local _hlc_audio="$_hlc_value_DIARCHY_STREAM_AUDIO"
     local _hlc_codec="$_hlc_value_DIARCHY_STREAM_CODEC"
     local _hlc_link="$_hlc_value_DIARCHY_LINK"
+    local _hlc_windows="$_hlc_value_DIARCHY_WINDOWS"
 
     local _hlc_user_re='^[a-z_][a-z0-9_-]{0,31}$' _hlc_host_re='^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$'
     local _hlc_port_re='^[0-9]{1,5}$' _hlc_identity_re='^/.*$' _hlc_side_re='^(left|right|top|bottom)$'
@@ -162,7 +165,8 @@ diarchy_config_load() {
     [[ "$_hlc_audio" =~ $_hlc_flag_re ]] || { _hlc_fail 'DIARCHY_STREAM_AUDIO is invalid'; return 1; }
     [[ "$_hlc_codec" =~ $_hlc_codec_re ]] || { _hlc_fail 'DIARCHY_STREAM_CODEC is invalid'; return 1; }
     [[ "$_hlc_link" =~ $_hlc_flag_re ]] || { _hlc_fail 'DIARCHY_LINK is invalid'; return 1; }
+    [[ "$_hlc_windows" =~ $_hlc_flag_re ]] || { _hlc_fail 'DIARCHY_WINDOWS is invalid'; return 1; }
     [[ -n "$_hlc_lan$_hlc_tail" ]] || { _hlc_fail 'at least one of DIARCHY_LAN_HOST or DIARCHY_TAILSCALE_HOST is required'; return 1; }
-    export DIARCHY_SSH_USER="$_hlc_user" DIARCHY_LAN_HOST="$_hlc_lan" DIARCHY_TAILSCALE_HOST="$_hlc_tail" DIARCHY_SSH_PORT="$_hlc_port" DIARCHY_SSH_IDENTITY_FILE="$_hlc_identity" DIARCHY_HOST_KEY_ALIAS="$_hlc_alias" DIARCHY_KVM_SIDE="$_hlc_side" DIARCHY_HOST_FINGERPRINT="$_hlc_fp" DIARCHY_STREAM_RESOLUTION="$_hlc_resolution" DIARCHY_STREAM_FPS="$_hlc_fps" DIARCHY_STREAM_OVERLAY="$_hlc_overlay" DIARCHY_STREAM_OUTPUT="$_hlc_output" DIARCHY_STREAM_DISPLAY="$_hlc_display" DIARCHY_STREAM_AUDIO="$_hlc_audio" DIARCHY_STREAM_CODEC="$_hlc_codec" DIARCHY_LINK="$_hlc_link"
+    export DIARCHY_SSH_USER="$_hlc_user" DIARCHY_LAN_HOST="$_hlc_lan" DIARCHY_TAILSCALE_HOST="$_hlc_tail" DIARCHY_SSH_PORT="$_hlc_port" DIARCHY_SSH_IDENTITY_FILE="$_hlc_identity" DIARCHY_HOST_KEY_ALIAS="$_hlc_alias" DIARCHY_KVM_SIDE="$_hlc_side" DIARCHY_HOST_FINGERPRINT="$_hlc_fp" DIARCHY_STREAM_RESOLUTION="$_hlc_resolution" DIARCHY_STREAM_FPS="$_hlc_fps" DIARCHY_STREAM_OVERLAY="$_hlc_overlay" DIARCHY_STREAM_OUTPUT="$_hlc_output" DIARCHY_STREAM_DISPLAY="$_hlc_display" DIARCHY_STREAM_AUDIO="$_hlc_audio" DIARCHY_STREAM_CODEC="$_hlc_codec" DIARCHY_LINK="$_hlc_link" DIARCHY_WINDOWS="$_hlc_windows"
     return 0
 }

@@ -9,7 +9,9 @@ from pathlib import Path
 from tests.test_diarchy_host_gpu import FakeSysfs
 from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B, VERSION
 
-PACKAGE_TOOLS = ("wl-copy", "wl-paste", "rsync", "notify-send", "openssl", "jq", "curl")
+# The last three are what showing windows needs; `pkg-config` answers for its libraries.
+PACKAGE_TOOLS = ("wl-copy", "wl-paste", "rsync", "notify-send", "openssl", "jq", "curl", "cc", "wayland-scanner",
+                 "grim", "pkg-config")
 NOOP = "pass\n"
 EXIT_1 = "import sys\nsys.exit(1)\n"
 HYPRCTL_ONE = 'print(\'[{"instance":"abc","wl_socket":"wayland-1","pid":42,"time":1}]\')\n'
@@ -385,12 +387,60 @@ class StreamPortReservationTests(ProbeCase):
                          [f"tee {RESERVE_FILE}", f"sysctl -p {RESERVE_FILE}"])
 
 
+class WindowsTests(ProbeCase):
+    def install_windows(self) -> None:
+        self.install_bin("diarchy-windows")
+        self.install_bin("diarchy-window-engine")
+
+    def test_an_installed_engine_on_an_intel_card_is_available(self) -> None:
+        self.install_windows()
+        body = self.probe()
+        self.assertEqual(body["components"]["windows"], {"installed": True, "available": True, "reasons": []})
+        self.assertEqual(body["required_actions"], [])
+
+    def test_missing_packages_are_one_recommended_action_with_the_command(self) -> None:
+        for name in ("cc", "wayland-scanner"):
+            (self.tools / name).unlink()
+        self.tool("pkg-config", "import sys\nsys.exit(sys.argv[-1] in ('libavcodec', 'libavutil', 'xkbcommon'))\n")
+        body = self.probe()
+        action = self.action(body, "windows-packages")
+        self.assertEqual((action["severity"], action["command"]),
+                         ("recommended", "sudo pacman -S --needed gcc wayland ffmpeg libxkbcommon"))
+        self.assertIs(body["components"]["windows"]["available"], False)
+
+    def test_without_pkg_config_it_is_what_is_missing(self) -> None:
+        (self.tools / "pkg-config").unlink()
+        self.assertEqual(self.action(self.probe(), "windows-packages")["command"], "sudo pacman -S --needed pkgconf")
+
+    def test_a_failed_build_is_reported_until_one_succeeds(self) -> None:
+        failed = self.home / ".local/share/diarchy/window-engine.failed"
+        failed.parent.mkdir(parents=True)
+        failed.write_text("error\n")
+        action = self.action(self.probe(), "windows-engine")
+        self.assertEqual((action["severity"], action["command"]), ("recommended", f"cat {failed}"))
+
+    def test_a_session_on_an_nvidia_card_cannot_show_windows(self) -> None:
+        self.sysfs.gpu("card1", "nvidia", "renderD129", boot_vga=False)
+        (self.proc / "42").mkdir(parents=True)
+        (self.proc / "42/environ").write_bytes(b"AQ_DRM_DEVICES=/dev/dri/renderD129\0")
+        self.install_windows()
+        body = self.probe()
+        windows = body["components"]["windows"]
+        self.assertIs(windows["available"], False)
+        self.assertEqual(len(windows["reasons"]), 1)
+        self.assertIn("NVIDIA", windows["reasons"][0])
+        action = self.action(body, "windows-gpu")
+        self.assertEqual((action["severity"], action["reason"], action["command"]),
+                         ("recommended", windows["reasons"][0], ""))
+
+
 class ComponentTests(ProbeCase):
     ABSENT = {
         "lan_mouse": {"installed": False, "version": None, "service_active": False, "listening_udp": False},
         "clipboard": {"installed": False},
         "file_portal": {"installed": False, "service_active": False},
         "sunshine": {"installed": False, "service_active": False},
+        "windows": {"installed": False, "available": False, "reasons": ["The window engine is not installed."]},
     }
 
     def test_absent_components(self) -> None:

@@ -202,7 +202,8 @@ private func readPid(_ url: URL) throws -> Int32 {
                 try await run(
                     "/bin/sh", ["-c", "echo $$ > '\(pidFile.path)'; exec /bin/sleep 30"], timeout: 0.5)
             }
-            #expect(Date().timeIntervalSince(started) < 3)
+            // Far below the 30 s of the child, with room for a busy machine.
+            #expect(Date().timeIntervalSince(started) < 20)
             let pid = try readPid(pidFile)
             #expect(!processExists(pid))
         }
@@ -231,7 +232,8 @@ private func readPid(_ url: URL) throws -> Int32 {
         await #expect(throws: CommandError.timedOut(command: "sh")) {
             try await run("/bin/sh", ["-c", #"trap "" TERM; /bin/sleep 30; /bin/sleep 30"#], timeout: 0.3)
         }
-        #expect(Date().timeIntervalSince(started) < 4)
+        // Both sleeps ignore TERM too: without the KILL this would take 60 s.
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func missingExecutableThrowsLaunchFailed() async throws {

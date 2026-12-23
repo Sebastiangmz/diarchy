@@ -108,6 +108,7 @@ private func sampleConfig() -> DiarchyConfig {
             DIARCHY_STREAM_AUDIO=1
             DIARCHY_STREAM_CODEC=auto
             DIARCHY_LINK=1
+            DIARCHY_WINDOWS=1
 
             """
             #expect(try Data(contentsOf: url) == Data(expected.utf8))

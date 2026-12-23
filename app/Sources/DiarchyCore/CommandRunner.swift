@@ -487,7 +487,7 @@ final class SpawnedProcess: ChildProcess, @unchecked Sendable {  // mutable stat
 // MARK: - Output draining
 
 /// Serialises `onLine` calls from the two readers so lines never interleave mid-line.
-private final class LineEmitter: @unchecked Sendable {  // `onLine` is only called under `lock`
+final class LineEmitter: @unchecked Sendable {  // `onLine` is only called under `lock`
     private let lock = NSLock()
     private let onLine: @Sendable (String) -> Void
 
@@ -501,17 +501,20 @@ private final class LineEmitter: @unchecked Sendable {  // `onLine` is only call
 }
 
 /// Drains one pipe on its own serial queue with a non-blocking read source until EOF.
-private final class PipeReader: @unchecked Sendable {  // `collected` is guarded by `lock`; `pending` only touched on `queue`
+final class PipeReader: @unchecked Sendable {  // `collected` is guarded by `lock`; `pending` only touched on `queue`
     private let queue = DispatchQueue(label: "dev.sebastiangmz.diarchy.pipe-reader")
     private let group = DispatchGroup()
     private let lock = NSLock()
     private var collected = Data()
     private var pending = Data()  // bytes after the last newline; only touched on `queue`
     private let emitter: LineEmitter?
+    private let keepsOutput: Bool
     private let source: any DispatchSourceRead
 
-    init(descriptor: Int32, emitter: LineEmitter?) {
+    /// `keepsOutput: false` for a process that runs for days: its lines reach `emitter` and `text` stays empty.
+    init(descriptor: Int32, emitter: LineEmitter?, keepsOutput: Bool = true) {
         self.emitter = emitter
+        self.keepsOutput = keepsOutput
         _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
         source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         group.enter()
@@ -546,9 +549,11 @@ private final class PipeReader: @unchecked Sendable {  // `collected` is guarded
         let count = read(descriptor, &buffer, buffer.count)
         if count > 0 {
             let chunk = buffer[0..<count]
-            lock.lock()
-            collected.append(contentsOf: chunk)
-            lock.unlock()
+            if keepsOutput {
+                lock.lock()
+                collected.append(contentsOf: chunk)
+                lock.unlock()
+            }
             if emitter != nil {
                 pending.append(contentsOf: chunk)
                 emitCompleteLines()

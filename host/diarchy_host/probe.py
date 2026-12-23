@@ -12,6 +12,7 @@ from diarchy_host.common import (
     unit_active_system,
 )
 from diarchy_host.platform import PlatformAdapter, PlatformInfo, select_adapter
+from diarchy_host.windows import requirements as windows
 
 KVM_PORT = 4242
 UNIT_FILE_PORTAL = "diarchy-file-portal.service"
@@ -134,7 +135,7 @@ def _lan_mouse_component() -> dict:
     }
 
 
-def _components() -> dict:
+def _components(windows_check: windows.Check) -> dict:
     def executable(name: str) -> bool:
         return _guard(lambda: _is_executable(_local_bin(name)), False)
 
@@ -150,6 +151,7 @@ def _components() -> dict:
             "installed": executable("sunshine"),
             "service_active": unit_active(UNIT_STREAM_SUNSHINE),
         },
+        "windows": windows_check.component(),
     }
 
 
@@ -180,7 +182,7 @@ def _action(action_id: str, severity: str, title: str, reason: str, command: str
 
 
 def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, streaming: bool,
-                      components: dict) -> list[dict]:
+                      components: dict, windows_check: windows.Check) -> list[dict]:
     actions: list[dict] = []
     missing = _guard(adapter.missing_packages, [])
     if missing:
@@ -238,7 +240,28 @@ def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, strea
         actions += _gpu_actions()
         if streaming:
             actions += [action for action in (wifi.pin_action(), wifi.power_save_action()) if action is not None]
-    return actions
+    return actions + _windows_actions(adapter, windows_check)
+
+
+def _windows_actions(adapter: PlatformAdapter, found: windows.Check) -> list[dict]:
+    """Recommended only: without them everything else works. Their ids start with `windows-`."""
+    if found.card_problem:  # no package and no new build helps then
+        return [_action("windows-gpu", "recommended", "Windows cannot be shown on this host", found.card_problem, "")]
+    if found.missing:
+        return [_action(
+            "windows-packages", "recommended", "Install packages to show windows",
+            "Showing windows between the computers needs these missing packages: " + ", ".join(found.missing) + "."
+            " Install them, then install on the host again.",
+            adapter.install_command(found.missing),
+        )]
+    failed = windows.build_failure_path()
+    if _guard(failed.exists, False):
+        return [_action(
+            "windows-engine", "recommended", "The window engine did not build",
+            "Windows cannot be shown between the computers. The end of the build's output says why.",
+            f"cat {failed}",
+        )]
+    return []
 
 
 def _gpu_actions() -> list[dict]:
@@ -270,12 +293,14 @@ def handle(args: list[str]) -> dict:
     controller_ip, streaming = _parse_args(args)
     adapter = select_adapter()
     info = adapter.detect()
-    components = _components()
+    windows_check = windows.check()
+    components = _components(windows_check)
     return {
         "agent_version": agent_version(),
         "platform": info.to_dict(),
         "session": {"graphical_session_active": _graphical_session_active(adapter, info)},
         "components": components,
         "kvm": _kvm(),
-        "required_actions": _required_actions(adapter, controller_ip, streaming, components) if info.supported else [],
+        "required_actions": _required_actions(adapter, controller_ip, streaming, components, windows_check)
+        if info.supported else [],
     }

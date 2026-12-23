@@ -46,6 +46,8 @@ public struct DiarchyConfig: Equatable, Sendable {
     public var streamCodec: StreamCodec = .auto
     /// Whether clipboard and files cross between the two machines.
     public var linkEnabled: Bool = true
+    /// Whether windows can be seen and passed between the two machines.
+    public var windowsEnabled: Bool = true
 
     public init(sshUser: String, lanHost: String = "", tailscaleHost: String = "") {
         self.sshUser = sshUser
@@ -174,6 +176,7 @@ private enum ConfigKey: String, CaseIterable {
     case streamAudio = "DIARCHY_STREAM_AUDIO"
     case streamCodec = "DIARCHY_STREAM_CODEC"
     case link = "DIARCHY_LINK"
+    case windows = "DIARCHY_WINDOWS"
 }
 
 /// The textual form of a configuration: parse fills it from the file, `DiarchyConfig` converts into it for
@@ -200,6 +203,7 @@ private struct ConfigValues {
         self[.streamAudio] = config.streamAudio ? "1" : "0"
         self[.streamCodec] = config.streamCodec.rawValue
         self[.link] = config.linkEnabled ? "1" : "0"
+        self[.windows] = config.windowsEnabled ? "1" : "0"
     }
 
     subscript(key: ConfigKey) -> String {
@@ -213,7 +217,7 @@ private struct ConfigValues {
         let defaults: [(ConfigKey, String)] = [
             (.sshPort, "22"), (.kvmSide, "left"), (.streamResolution, "1920x1080"),
             (.streamFPS, "60"), (.streamOverlay, "0"), (.streamOutput, "auto"),
-            (.streamDisplay, "fullscreen"), (.streamAudio, "1"), (.streamCodec, "auto"), (.link, "1"),
+            (.streamDisplay, "fullscreen"), (.streamAudio, "1"), (.streamCodec, "auto"), (.link, "1"), (.windows, "1"),
         ]
         for (key, value) in defaults where result[key].isEmpty {
             result[key] = value
@@ -294,6 +298,7 @@ private struct ConfigValues {
         guard let codec = StreamCodec(rawValue: self[.streamCodec]) else { throw invalid(.streamCodec) }
         config.streamCodec = codec
         config.linkEnabled = try flag(.link)
+        config.windowsEnabled = try flag(.windows)
 
         guard !lan.isEmpty || !tailscale.isEmpty else {
             throw ConfigError(

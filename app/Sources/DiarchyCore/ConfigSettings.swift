@@ -9,8 +9,8 @@ extension DiarchyConfig {
 
     /// The configuration after the Settings window saved `draft`: the draft wins on every field the window edits
     /// (user, hosts, SSH port and identity, KVM side and the stream settings). `hostFingerprint` (written by
-    /// pairing), `hostKeyAlias` (not editable) and `linkEnabled` (switched in the menu, so an open window holds an
-    /// older value) stay as they are on the receiver.
+    /// pairing), `hostKeyAlias` (not editable), `linkEnabled` and `windowsEnabled` (switches that save at once, so an
+    /// open window can hold an older value) stay as they are on the receiver.
     public func applyingSettings(from draft: DiarchyConfig) -> DiarchyConfig {
         var merged = self
         merged.sshUser = draft.sshUser

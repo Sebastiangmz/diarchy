@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# lab up NAME [omarchy] | down NAME | env NAME | run NAME COMMAND...
+# An isolated Hyprland on the host for tests: no screen, no input devices, and its own runtime directory, so neither
+# `hyprctl instances` nor Diarchy sees it and the user's session is not touched. A headless sway is its parent. With
+# `omarchy` it also loads Omarchy's per-monitor workspaces, with a state directory of its own.
+# Needs: Hyprland, sway, python3, jq. Runs on the host, never on the Mac.
+set -euo pipefail
+
+usage() { printf 'usage: lab up NAME [omarchy] | down NAME | env NAME | run NAME COMMAND...\n' >&2; exit 64; }
+[[ $# -ge 2 && $2 =~ ^[a-z0-9-]{1,12}$ ]] || usage
+action=$1 name=$2
+shift 2
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+work=${XDG_CACHE_HOME:-$HOME/.cache}/diarchy-lab/$name
+# Short: Hyprland puts a socket with a long name below it and a socket path has 107 bytes.
+runtime=/run/user/$(id -u)/dl-$name
+render_node=${LAB_RENDER_NODE:-$(for node in /sys/class/drm/renderD*; do
+  driver=$(basename -- "$(readlink -f -- "$node/device/driver")")
+  [[ $driver == nvidia ]] || { printf '/dev/dri/%s\n' "$(basename -- "$node")"; break; }
+done)}
+clean=(env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DISPLAY -u SWAYSOCK -u DBUS_SESSION_BUS_ADDRESS
+  "XDG_RUNTIME_DIR=$runtime" "XDG_STATE_HOME=$work/state" "DIARCHY_LAB=$name")
+
+await() {
+  local _
+  for _ in {1..100}; do
+    [[ -S $runtime/$1 ]] && return 0
+    sleep 0.1
+  done
+  printf 'lab: %s did not appear; see %s\n' "$1" "$work" >&2
+  exit 1
+}
+
+instance() { XDG_RUNTIME_DIR=$runtime hyprctl instances -j 2>/dev/null | jq -er 'last | '"$1" 2>/dev/null; }
+
+down() {
+  local pid
+  # Every process of this lab carries DIARCHY_LAB=NAME in its environment.
+  for pid in $(grep -lzxF "DIARCHY_LAB=$name" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+    [[ $pid == "$$" || $pid == "$BASHPID" ]] || kill "$pid" 2>/dev/null || true
+  done
+  # Except sway: it has a capability, which hides its environment.
+  pkill -xf "sway -c $work/sway.conf" || true
+  sleep 0.3
+  rm -rf -- "$runtime"
+}
+
+up() {
+  down
+  mkdir -p -- "$work/state"
+  mkdir -m 700 -- "$runtime"
+  # Without a border Hyprland's output has the size that lab.lua asks for from the start.
+  printf 'output HEADLESS-1 mode 1920x1080@60Hz\ndefault_border none\n' >"$work/sway.conf"
+  "${clean[@]}" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "WLR_RENDER_DRM_DEVICE=$render_node" \
+    setsid -f sway -c "$work/sway.conf" >"$work/sway.log" 2>&1 </dev/null
+  await wayland-1
+  "${clean[@]}" setsid -f /usr/bin/python3 "$here/version_proxy.py" wayland-1 lab-parent >"$work/proxy.log" 2>&1 </dev/null
+  await lab-parent
+  "${clean[@]}" WAYLAND_DISPLAY=lab-parent HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 "LAB_OMARCHY=${1:-}" \
+    setsid -f Hyprland --config "$here/lab.lua" >"$work/hyprland.log" 2>&1 </dev/null
+  local _
+  for _ in {1..100}; do
+    if signature=$(instance .instance) && XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$signature \
+      hyprctl -j monitors 2>/dev/null | jq -e 'length > 0' >/dev/null 2>&1; then
+      environment
+      return 0
+    fi
+    sleep 0.1
+  done
+  printf 'lab: Hyprland did not start; see %s/hyprland.log\n' "$work" >&2
+  exit 1
+}
+
+environment() {
+  printf 'export XDG_RUNTIME_DIR=%q XDG_STATE_HOME=%q HYPRLAND_INSTANCE_SIGNATURE=%q WAYLAND_DISPLAY=%q DIARCHY_LAB=%q\n' \
+    "$runtime" "$work/state" "$(instance .instance)" "$(instance .wl_socket)" "$name"
+  printf 'unset DISPLAY SWAYSOCK\n'
+}
+
+case $action in
+  up) up "${1:-}" ;;
+  down) down ;;
+  env) environment ;;
+  run)
+    [[ $# -ge 1 ]] || usage
+    eval "$(environment)"
+    exec "$@"
+    ;;
+  *) usage ;;
+esac

@@ -76,8 +76,11 @@ public struct RequiredAction: Equatable, Sendable, Decodable {
     public var severity: Severity
     public var title: String
     public var reason: String
-    /// Shell command for the user to run on the host; never altered or executed by the app.
+    /// Shell command for the user to run on the host; never altered or executed by the app. Empty when nothing can be done.
     public var command: String
+
+    /// Only passing windows needs it.
+    public var isForWindows: Bool { id.hasPrefix("windows-") }
 }
 
 public struct ProbeResult: Equatable, Sendable, Decodable {

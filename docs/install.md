@@ -122,6 +122,30 @@ On the Mac, the setup checklist also runs `client/install-lan-mouse.sh` (Lan Mou
 Copied text and images cross in both directions in every mode; items that a password manager marks as secret do not.
 Grant Accessibility to Lan Mouse in System Settings, then Privacy & Security, when the checklist asks for it.
 
+## Window passing
+
+The host installer also installs `diarchy-windows` and builds the window engine (`diarchy-window-engine`) with the
+compiler and libraries that Omarchy has: a C compiler, pkg-config, wayland, wayland-protocols, ffmpeg, libva, libdrm
+and libxkbcommon. If a package is missing or the build fails, the rest of Diarchy is installed as usual. The probe
+then names the packages to install, and Settings › Screens shows the command. Run it, then install on the host again.
+`diarchy-host probe` also says whether the feature can work and why not.
+
+On the Mac, the app contains Diarchy Windows (`Diarchy.app/Contents/Helpers/Diarchy Windows.app`); there is nothing
+else to install. It starts once the Mac components are installed and the host key is confirmed. To show or control
+Mac windows from the host, allow Diarchy under System Settings, then Privacy & Security, in Screen & System Audio
+Recording and in Accessibility. Settings › Screens shows a button for each permission that is missing. After you allow
+Screen Recording, quit Diarchy and open it again.
+
+Since macOS 27.3 the second one is called System & App Protection Override, and macOS does not ask by itself. Press the
+button in Settings › Screens, then **+** on the page that opens, choose Diarchy under Recently Requested, then **Bypass System
+Protections**. It gives Diarchy control of all your apps. With **Choose Apps** the clicks and keys that
+come from the host may not arrive.
+
+The app is ad-hoc signed, so macOS may not keep these permissions across versions. If a permission shows as allowed
+but the feature says it is off, remove Diarchy from that list and allow it again.
+
+`DIARCHY_WINDOWS=0` in `~/.config/diarchy/diarchy.conf`, or the switch in Settings › Screens, turns the feature off.
+
 ## d. Tailscale (optional)
 
 Diarchy works on a LAN. Tailscale adds a route that works from another network.

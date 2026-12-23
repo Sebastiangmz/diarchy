@@ -47,6 +47,10 @@ public actor ModeController {
     private let decodesAV1: Bool
     private let sleepWhileAwake: @Sendable (Duration) async throws -> Void
     private let beforeStreamRestart: @Sendable () async -> Void
+    private let suspendWindows: @Sendable () async -> Void
+    private let resumeWindows: @Sendable () async -> Void
+    /// `suspendWindows` ran and `resumeWindows` is due.
+    private var windowsSuspended = false
     /// Held while a transition or a stream stop runs commands, so the shared connection is not dropped under them.
     private let connection: ConnectionGate
 
@@ -119,6 +123,8 @@ public actor ModeController {
         decodesAV1: Bool = false,
         sleepWhileAwake: @escaping @Sendable (Duration) async throws -> Void = awakeSleep,
         beforeStreamRestart: @escaping @Sendable () async -> Void = {},
+        suspendWindows: @escaping @Sendable () async -> Void = {},
+        resumeWindows: @escaping @Sendable () async -> Void = {},
         connection: ConnectionGate = ConnectionGate()
     ) {
         self.paths = paths
@@ -133,6 +139,8 @@ public actor ModeController {
         self.decodesAV1 = decodesAV1
         self.sleepWhileAwake = sleepWhileAwake
         self.beforeStreamRestart = beforeStreamRestart
+        self.suspendWindows = suspendWindows
+        self.resumeWindows = resumeWindows
         self.connection = connection
     }
 
@@ -213,6 +221,7 @@ public actor ModeController {
         case .streaming: outcome = await goStreaming(from: from)
         }
         await connection.release()
+        if outcome.mode != .streaming { await releaseWindows() }
         return finish(outcome)
     }
 
@@ -246,6 +255,9 @@ public actor ModeController {
         guard isExecutable(paths.localBin("diarchy-stream")), isExecutable(paths.moonlightExecutable) else {
             return Outcome(mode: from, error: Self.streamingNotInstalled)
         }
+        // The host's windows go home first: a stream and the canvas they live on never run together.
+        windowsSuspended = true
+        await suspendWindows()
         if case .kvm = from, let failure = await runChecked("diarchy-kvm", ["off"]) {
             return Outcome(mode: from, error: failure)
         }
@@ -435,6 +447,7 @@ public actor ModeController {
             Self.isHostAway(failure)
             ? "The stream was not brought back: the host did not answer within 60 seconds after the Mac woke. "
             : "The stream was not brought back after the sleep: "
+        await releaseWindows()
         finish(Outcome(mode: .off, error: reason + failure.userMessage))
     }
 
@@ -451,6 +464,7 @@ public actor ModeController {
                 if restart?.id == id {
                     restart = nil
                     finish(outcome)
+                    if outcome.mode != .streaming { await releaseWindows() }
                 }
             }
         } catch {
@@ -522,7 +536,15 @@ public actor ModeController {
         if let stopFailure = await streamStopFailure() {
             message = message.map { "\($0) (diarchy-host stream stop also failed: \(stopFailure))" } ?? stopFailure
         }
+        await releaseWindows()
         finish(Outcome(mode: .off, error: message))
+    }
+
+    /// Nothing streams any more: the windows that gave way may come back.
+    private func releaseWindows() async {
+        guard windowsSuspended else { return }
+        windowsSuspended = false
+        await resumeWindows()
     }
 
     private func watcherFinished(_ generation: Int) { watchers[generation] = nil }
