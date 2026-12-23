@@ -1,6 +1,16 @@
 import AppKit
 import DiarchyWindowsCore
 
+extension NSRect {
+    /// Not larger than `area`, and moved inside it.
+    func fitted(into area: NSRect) -> NSRect {
+        let size = NSSize(width: min(width, area.width), height: min(height, area.height))
+        return NSRect(
+            x: max(area.minX, min(minX, area.maxX - size.width)), y: max(area.minY, min(minY, area.maxY - size.height)),
+            width: size.width, height: size.height)
+    }
+}
+
 /// One Host window on the Mac: the `NSWindow`, its stream, and the requests to the Host. What happens when is decided by
 /// `HostWindowState`; this does it.
 @MainActor
@@ -14,6 +24,9 @@ final class HostWindowController: NSObject, NSWindowDelegate {
     private var sink: HostPictureSink?
     /// Where the Host has the window.
     private var placement: Placement?
+    /// The size of the window that the pictures show, in the Host's logical pixels.
+    private var pictured: HostWindowState.Size?
+    private var sizeCheck: Task<Void, Never>?
     private var settle: Task<Void, Never>?
     /// The `take`, `resize` or `give` that is not answered yet.
     private var request: Task<Void, Never>?
@@ -72,19 +85,19 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         apply(.sized(.init(width: Int(size.width), height: Int(size.height), scale: Int(window.backingScaleFactor))))
     }
 
-    /// The session has no notification of its own for a new media connection, so the coordinator calls this regularly.
+    /// The session has no notification of its own for its changes, so the coordinator calls this regularly.
     func checkConnection() {
         switch session.state {
         case .ready:
             guard lostGeneration.map({ $0 != session.media.generation }) ?? true else { return }
             lostGeneration = nil
-            apply(.connectionRestored)
+            apply(.ready)
         case .connecting, .unavailable:
             lostGeneration = nil
             apply(.connectionLost)
         // Streaming, or the feature was switched off: the Host has its windows again.
         case .suspended: apply(.gone)
-        case .locked: break
+        case .locked: apply(.hostLocked)
         }
     }
 
@@ -110,19 +123,23 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         case .updateStream(let placement):
             self.placement = placement
             stream.map { $0.channel.send(.geometry(placement), on: $0.number) }
+            checkSizeLater()
         case .closeStream: closeStream()
         case .give:
             let (session, address) = (session, address)
             request = Task {
-                // It fails only without a connection, and then the Host gives the window back by itself.
+                // Nothing to do on a failure: the Host tries a refused one again, and without a connection it gives
+                // every window back by itself.
                 try? await session.give(address)
             }
-        case .reconnecting(let reconnecting): view.showReconnecting(reconnecting)
+        case .waiting(let reason): view.showWaiting(reason)
+        case .follow(let size): follow(size)
         case .showFailure(let message):
             view.releaseInput()
             view.showFailure(message)
         case .close:
             settle?.cancel()
+            sizeCheck?.cancel()
             window.delegate = nil
             window.close()
             closed(self)
@@ -157,6 +174,7 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         stream = (number, channel, generation)
         view.send = { channel.send($0, on: number) }
         if window.isKeyWindow { view.focused() }
+        checkSizeLater()
     }
 
     private func closeStream() {
@@ -170,6 +188,29 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         view.send = nil
         sink = nil
         stream = nil
+        pictured = nil
+        sizeCheck?.cancel()
+    }
+
+    /// Looks at the pictures' size once an answer of the Host and the pictures it made have had time to arrive.
+    private func checkSizeLater() {
+        sizeCheck?.cancel()
+        sizeCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self, let pictured else { return }
+            apply(.pictured(pictured))
+        }
+    }
+
+    /// The application changed its window by itself: the Mac window takes that size, with its title bar where it was.
+    private func follow(_ size: HostWindowState.Size) {
+        guard let area = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let content = NSRect(
+            x: 0, y: 0, width: max(CGFloat(size.width), window.contentMinSize.width),
+            height: max(CGFloat(size.height), window.contentMinSize.height))
+        var frame = window.frameRect(forContentRect: content)
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame.fitted(into: area), display: true)
     }
 
     private func receive(_ event: HostPictureSink.Event, from sink: HostPictureSink) {
@@ -178,15 +219,18 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         switch event {
         case .size(let width, let height):
             if let placement {
-                // The window can have another size than the placement says: an application may change its own.
-                view.pictureSize =
+                // The window can have another size than the placement says: an application may change its own. A
+                // magnified picture does not say which.
+                let scale = placement.scale
+                pictured =
                     min(width, height) > HostPictureDecoder.smallestSide
-                    ? CGSize(width: width / placement.scale, height: height / placement.scale)
-                    : CGSize(width: placement.width, height: placement.height)
+                    ? .init(width: width / scale, height: height / scale, scale: scale) : nil
+                view.pictureSize = CGSize(
+                    width: pictured?.width ?? placement.width, height: pictured?.height ?? placement.height)
+                checkSizeLater()
             }
             view.hideThumbnail()
         case .title(let title): window.title = title
-        case .cursor(let cursor): view.setPointer(cursor)
         case .closed(let reason):
             if reason == "disconnected" { lostGeneration = stream?.generation }
             view.releaseInput()
