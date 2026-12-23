@@ -221,6 +221,8 @@ private final class WindowObservingView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // macOS shows no hideable window of a hidden app, so after `open -j` a click on the menu bar icon did nothing.
+        window?.canHide = false
         onWindowChange?(window)
     }
 }
