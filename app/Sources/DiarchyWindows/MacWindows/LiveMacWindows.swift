@@ -48,8 +48,9 @@ final class LiveMacWindows: MacWindowSource {
             var waiting = windows.compactMap { shareable[$0.id] }.makeIterator()
             func addNext() {
                 guard let window = waiting.next() else { return }
-                let filter = SCContentFilter(desktopIndependentWindow: window)
-                let configuration = Self.screenshot(of: filter, width: pictureWidth)
+                // Made here and used by one task only.
+                nonisolated(unsafe) let filter = SCContentFilter(desktopIndependentWindow: window)
+                nonisolated(unsafe) let configuration = Self.screenshot(of: filter, width: pictureWidth)
                 let id = window.windowID
                 group.addTask {
                     let image = try? await SCScreenshotManager.captureImage(
