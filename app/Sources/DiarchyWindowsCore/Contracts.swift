@@ -78,6 +78,8 @@ public protocol HostSession: AnyObject {
 public protocol MediaChannel: Sendable {
     /// Changes each time a new connection is up. A stream lives only as long as its connection.
     var generation: Int { get }
+    /// The time since the last bytes from the Host. Zero without a connection, whose streams are over anyway.
+    var silence: Duration { get }
     /// A new stream. `receive` gets its messages; the last one is always `.close`, also when the connection is lost
     /// (reason `disconnected`).
     func open(_ receive: @escaping @Sendable (MediaMessage) -> Void) -> UInt32

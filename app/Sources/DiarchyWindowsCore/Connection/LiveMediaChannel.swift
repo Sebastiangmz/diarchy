@@ -44,6 +44,7 @@ public final class LiveMediaChannel: MediaChannel {
     init() {}
 
     public var generation: Int { state.withLock { $0.generation } }
+    public var silence: Duration { state.withLock { $0.link }?.silence ?? .zero }
 
     public func open(_ receive: @escaping @Sendable (MediaMessage) -> Void) -> UInt32 {
         let receiver = Receiver(receive)
@@ -204,6 +205,8 @@ final class MediaLink: Sendable {
     func abandon() {
         if !state.withLock({ $0.greeted }) { fail(.abandoned) }
     }
+
+    fileprivate var silence: Duration { .now - pipe.lastHeard }
 
     fileprivate func write(_ bytes: Data) { pipe.write(bytes) }
 

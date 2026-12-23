@@ -47,7 +47,8 @@ up() {
   down
   mkdir -p -- "$work/state"
   mkdir -m 700 -- "$runtime"
-  printf 'output HEADLESS-1 mode 1920x1080@60Hz\n' >"$work/sway.conf"
+  # Without a border Hyprland's output has the size that lab.lua asks for from the start.
+  printf 'output HEADLESS-1 mode 1920x1080@60Hz\ndefault_border none\n' >"$work/sway.conf"
   "${clean[@]}" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "WLR_RENDER_DRM_DEVICE=$render_node" \
     setsid -f sway -c "$work/sway.conf" >"$work/sway.log" 2>&1 </dev/null
   await wayland-1

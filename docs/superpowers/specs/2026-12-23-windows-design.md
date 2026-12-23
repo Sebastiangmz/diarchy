@@ -60,7 +60,7 @@ Measured on an Omarchy 4.6 laptop (Hyprland 0.57.2, Intel Arc) and a MacBook Air
 Mac                                                        Host
 Diarchy.app (menu bar)
   └─ Diarchy Windows.app (child, JSON lines on its pipes)
-       ├─ diarchy-ssh -- diarchy-windows control  ───────►  diarchy-windows control   (Python: Hyprland, placement)
+       ├─ diarchy-ssh --own -- diarchy-windows control  ─►  diarchy-windows control   (Python: Hyprland, placement)
        └─ diarchy-ssh --own -- diarchy-windows media  ───►  diarchy-window-engine     (C: capture, video, input)
 ```
 
@@ -68,10 +68,11 @@ Diarchy.app (menu bar)
   A process of its own: a crash in video code never takes the menu bar app, KVM or the link with it. The main app starts it
   as a child, so macOS asks for and keeps permissions under the name "Diarchy". It is an accessory application, and a
   regular one (Dock, Command-Tab) while at least one Host window is open on the Mac.
-- **Control channel**: JSON lines both ways (section 5). Runs on the shared SSH connection.
-- **Media channel**: binary messages both ways (section 6). Runs on an SSH connection of its own, so a file or a large
-  image on the clipboard does not hold a picture back. `diarchy-ssh --own` is new: it chooses the route as always and
-  connects without the shared connection.
+- **Control channel**: JSON lines both ways (section 5).
+- **Media channel**: binary messages both ways (section 6).
+- Each has an SSH connection of its own: Diarchy resets the shared one after a wake and when the network changes, which would
+  send every window home, and a large file on it would hold a picture back. `diarchy-ssh --own` is new: it chooses the route as
+  always and connects without the shared connection.
 - No port is opened and no firewall rule is needed on the Host. Everything runs as the user (ADR 0002).
 - The feature is on when `DIARCHY_WINDOWS=1` (default 1). While Streaming runs it is suspended: every window goes home first.
 
@@ -107,7 +108,7 @@ Sizes and positions are logical pixels (points). `scale` is 1 or 2.
 | `icon` | `class`, `size` | `png` (base64) |
 | `ping` | | |
 
-`hello` is the first request. The Mac sends a `ping` every 3 s. After 12 s without a line the Host ends as if the Mac had
+`hello` is the first request. The Mac sends another one on the open channel when its screens change. The Mac sends a `ping` every 3 s. After 12 s without a line the Host ends as if the Mac had
 closed the channel.
 
 Objects:
@@ -147,7 +148,7 @@ are the same in both directions: **source** is the end where the application run
 | `X` close | both | JSON: `reason`. The stream is over; nothing more is sent on it |
 | `V` video | source to sink | u32 sequence, u64 capture time in microseconds, u16 width, u16 height (pixels), u8 flags (bit 0: key frame), HEVC in Annex B form; a key frame carries VPS, SPS and PPS |
 | `T` title | source to sink | UTF-8 |
-| `U` cursor | source to sink | u8 kind: 0 hidden, 1 arrow, 2 picture. For 2: i16 hotspot x, i16 hotspot y, u16 width, u16 height (pixels), u8 scale, BGRA premultiplied |
+| `U` cursor | Mac to Host | u8 kind: 0 hidden, 1 arrow, 2 picture. For 2: i16 hotspot x, i16 hotspot y, u16 width, u16 height (pixels), u8 scale, BGRA premultiplied |
 | `A` acknowledge | sink to source | u32 sequence: the picture reached the decoder |
 | `I` key frame | sink to source | empty: send a key frame |
 | `M` pointer | sink to source | i32 x, i32 y, in 1/256 logical pixels from the window's top left corner |
@@ -167,6 +168,9 @@ Rules:
 - Each end sends a `P` every 2 s. An end that heard nothing for 10 s ends. When the channel ends, the Host's end releases
   every pressed key and button and closes its viewer windows.
 - Keys are positions, not characters: the source's keyboard layout decides what they type, as with KVM.
+- A key that is down repeats at the source, so a network that stops between press and release must not leave it down. While a key is
+  down the sink sends a `P` every 300 ms; a source that heard nothing for 1 s releases the keys that are down, except the modifiers.
+  The late release is ignored. Buttons stay as they are.
 
 ## 7. On the Host
 
@@ -193,10 +197,14 @@ A Python 3.11 program, standard library only, in `~/.local/bin`. Its code is the
 - `take` of a window that is already on the canvas is a `resize`. `give` of one that is not there succeeds.
 - A window that asks for fullscreen on the canvas keeps its size and is told that it is fullscreen
   (`fullscreen_state` internal 0, client 2), so a video fills the window on the Mac.
-- A window that opens on a canvas is placed the same way with its own size, and reported with `opened`.
+- A window that opens on a canvas, in the workspace that the canvas had from the start, is placed the same way with its own size, and
+  reported with `opened`. When the last real screen goes, Hyprland moves every workspace to the canvas; those windows are not new ones
+  and stay untouched.
+- X11 windows that do not take the keyboard (menus and tooltips) are neither listed nor placed: they work only on the Host's screen.
+- A `give` that Hyprland refuses is tried again until it succeeds. At the end of the channel without a real screen the agent waits for one.
 - The journal is `$XDG_RUNTIME_DIR/diarchy/windows.json`. When the control channel ends, every window goes back. A new
   `control` ends an older one and takes over its journal; windows that the Mac does not take again within 10 s go back.
-- While a window is taken, `systemd-inhibit --what=idle` keeps the Host from locking.
+- While a window is taken, `systemd-inhibit --what=idle` and `org.freedesktop.ScreenSaver` keep the Host from locking by itself.
 - Hyprland takes Lua or the older syntax, depending on its configuration. Both are supported, as in `diarchy-display`.
 - Shortcut on the Host: Super + Shift + H sends the focused window to the Mac. The agent binds it while the channel is open, only when
   that combination is free, binds it again after a configuration reload, and removes it at the end. It changes no file.
@@ -211,14 +219,18 @@ stderr. Its sources are split by job; `engine.h` is the contract between them.
 - **Encoder**: HEVC through VAAPI, 4:2:0, BT.709 limited range, no B frames, a key frame only at the start, after a size
   change and on `I`. Rate control: constant quality with a limit (`QVBR`), so that text is sharp at once and video does not fill
   the Wi-Fi.
-- **Still windows**: after 3 pictures without a visible change (an encoded size below 200 bytes) the next capture waits, longer
-  each time up to 100 ms. Input for that window, or a changed picture, ends the waiting.
+- **Still windows**: after 3 pictures without a visible change (an encoded size below 64 bytes plus one for every 200 000 pixels)
+  the next picture is encoded later, each time longer, up to 100 ms. Input for that window, or a changed picture, ends the waiting.
+- **No pointer shapes**: Hyprland 0.57.2 gives only transparent images for them, so the engine sends no `U`.
 - **Writing** happens in a thread of its own. A slow network never delays input.
 - NVIDIA has no VAAPI encoder. When the session renders on it, the engine closes each stream with a reason that the Mac shows.
 
 ### 7.4 Input into a Host window
 
 - One virtual keyboard with the Host's own layout and one virtual pointer per canvas.
+- The Mac borrows the Host's pointer and focus. They go home with `F` 0, half a second after the last scrolling over a window that does
+  not have the keyboard, and as soon as something else moves the pointer: KVM, or the Host's own mouse or touchpad. For that the engine
+  asks for the position 20 times a second while they are borrowed. The next input from the Mac borrows them again.
 - Before the first input of another window: focus it and raise it, through Hyprland's socket, in the same thread. So no click
   reaches the window below.
 - The pointer stays at least 1 logical pixel inside the window's edges and never on the last column or row of the canvas.
@@ -230,7 +242,8 @@ stderr. Its sources are split by job; `engine.h` is the contract between them.
 
 - An `xdg_toplevel` with the application identifier `diarchy-mac-window` and the Mac window's title. For a Mac terminal the engine
   adds Hyprland's tag `terminal`, which Omarchy's copy and paste shortcuts look at.
-- Pictures are decoded by VAAPI and given to Hyprland without a copy. They keep their proportions; the rest is black.
+- Pictures are decoded by VAAPI, converted to BGRA on the GPU, because Hyprland 0.57.2 shows NV12 buffers with wrong colours, and
+  given to Hyprland without a copy to main memory. They keep their proportions; the rest is black.
 - The engine reports the size in pixels with `Z`, so the Mac does not send more than the window can show.
 - Closing the window on the Host sends `X`. It never closes the window on the Mac.
 
@@ -239,15 +252,16 @@ stderr. Its sources are split by job; `engine.h` is the contract between them.
 ### 8.1 Host window
 
 - An ordinary titled window, title of the Host window, subtitle "Host". Its content is the picture, drawn by an
-  `AVSampleBufferDisplayLayer` as soon as it is decoded. The pointer is the Mac's own, with the shape the Host reports.
+  `AVSampleBufferDisplayLayer` as soon as it is decoded. The pointer is the Mac's own arrow.
 - It opens at once with the last thumbnail, at the size of the Host window but not larger than the screen. When its size has
   been stable for 150 ms: `take`, then `C`. A later change of size: `resize`, then `G`; until the new picture arrives the old one
   is scaled.
 - The close button gives the window back. It never closes the application. When the application closes its window, the Mac
   window closes.
 - `opened` opens a window too, in front of its parent.
-- When the connection is lost the picture is dimmed with "Reconnecting…". When it is back the window is taken again. A window
-  that no longer exists closes.
+- When the connection is lost the picture is dimmed with "Reconnecting…", or "Unlock the host first" when the Host is back but locked.
+  Then the window is taken again. A window that no longer exists closes.
+- An application can make its window larger by itself. The Mac window follows, and the Host places the window again.
 
 ### 8.2 Overview
 
@@ -270,14 +284,17 @@ Command-Q (closes all Host windows on the Mac, giving them back), Command-H, Com
 sent, so no shortcut of the Host's window manager can move the window away.
 
 In a Mac window on the Host it is the other way round: Control + key becomes Command + key. In a terminal Control stays Control, and
-Control + Shift + key becomes Command + key. Super becomes Command.
+Control + Shift + key becomes Command + key. Control + Tab stays as it is. Super becomes Command.
 
 ### 8.4 Mac window on the Host
 
 - `ScreenCaptureKit` captures the one window, also when others cover it. `VideoToolbox` encodes HEVC with low latency.
 - Before the first input: activate the application and raise the window. Then post events to its process only.
 - A key that stays down repeats with the user's repeat delay and rate, because posted events do not repeat by themselves.
-- Needs Screen Recording and Accessibility.
+- Needs Screen Recording and Accessibility. The private functions that name a window to macOS are looked up when the program runs;
+  on a macOS without them sending is refused with a message.
+- Not possible from the Host: moving the window by its title bar, and an alert that blocks the whole application.
+- After a lost connection the window goes over again.
 
 ## 9. Failures
 

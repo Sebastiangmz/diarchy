@@ -72,6 +72,8 @@ macOS asks for these under the name Diarchy. Host windows on the Mac need none o
 - Sound: it plays where the application runs.
 - Dragging a window over the screen edge, or dragging files into a passed window.
 - Hiding the original of a Mac window shown on the host.
+- The shape of the pointer in a host window: it is always the arrow.
+- Moving a Mac window by its title bar from the host, or answering an alert that blocks its whole application.
 - More than one Mac at a time.
 - Windows and Streaming together: starting Streaming brings every window home first.
 - A host whose desktop renders on an NVIDIA card (no VA-API encoder).

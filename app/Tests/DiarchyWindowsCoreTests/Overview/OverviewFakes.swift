@@ -30,6 +30,7 @@ final class Gate {
 
 struct SilentMedia: MediaChannel {
     var generation: Int { 0 }
+    var silence: Duration { .zero }
     func open(_ receive: @escaping @Sendable (MediaMessage) -> Void) -> UInt32 { 1 }
     func send(_ message: MediaMessage, on stream: UInt32) {}
     func close(_ stream: UInt32, reason: String) {}
