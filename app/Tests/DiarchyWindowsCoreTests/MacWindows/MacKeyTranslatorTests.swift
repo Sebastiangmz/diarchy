@@ -102,7 +102,7 @@ struct MacKeyTranslatorTests {
         #expect(translator.repeatingKey == q)
         let repeated = translator.repeatKey()
         #expect(repeated.map(\.keyCode) == [12])
-        #expect(repeated.first?.isRepeat == true)
+        #expect(repeated.first?.pressed == true)
         _ = release(&translator, c)
         #expect(translator.repeatingKey == q)
         _ = release(&translator, q)

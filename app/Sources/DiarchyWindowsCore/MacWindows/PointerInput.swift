@@ -99,13 +99,10 @@ public enum PointerMap {
         return CGSize(width: even(width), height: even(height))
     }
 
-    /// `x` and `y` are what the Host sends: pixels of the picture divided by the scale of `S`. The result is a point of the
-    /// Mac's screen, inside the window.
-    public static func point(x: Double, y: Double, showScale: Int, picture: CGSize, window: CGRect) -> CGPoint {
-        let acrossX = x * Double(showScale) * window.width / picture.width
-        let acrossY = y * Double(showScale) * window.height / picture.height
-        return CGPoint(
-            x: window.minX + min(max(acrossX, 0), window.width - 1),
-            y: window.minY + min(max(acrossY, 0), window.height - 1))
+    /// `x` and `y` are what the Host sends: points from the window's top left corner, of the size `S` and `G` told it. The
+    /// result is a point of the Mac's screen, inside the window.
+    public static func point(x: Double, y: Double, window: CGRect) -> CGPoint {
+        CGPoint(
+            x: window.minX + min(max(x, 0), window.width - 1), y: window.minY + min(max(y, 0), window.height - 1))
     }
 }

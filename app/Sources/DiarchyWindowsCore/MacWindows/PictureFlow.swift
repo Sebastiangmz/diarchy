@@ -15,7 +15,8 @@ public struct PictureFlow<Picture> {
         }
     }
 
-    private var newest: Picture?
+    /// The last picture offered.
+    public private(set) var newest: Picture?
     private var fresh = false
     private var keyFrameWanted = true
     private var onTheWay: [UInt32] = []

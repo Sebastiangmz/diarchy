@@ -6,7 +6,6 @@ public struct MacKey: Equatable, Sendable {
     public var pressed: Bool
     /// The modifiers that are down once this event happened.
     public var flags: CGEventFlags
-    public var isRepeat: Bool
 }
 
 /// The keys of the Host's keyboard, as the application on the Mac must get them. Spec section 8.3: outside a terminal Control
@@ -53,22 +52,22 @@ public struct MacKeyTranslator: Sendable {
         if !pressed {
             guard let keyCode = keys.removeValue(forKey: code) else { return [] }
             if repeatingKey == code { repeatingKey = nil }
-            return [MacKey(keyCode: keyCode, pressed: false, flags: flags, isRepeat: false)]
+            return [MacKey(keyCode: keyCode, pressed: false, flags: flags)]
         }
         let position = numLock ? code : Evdev.withoutNumLock[code] ?? code
         guard keys[code] == nil, let keyCode = KeyMap.macKeyCode(evdev: position, iso: iso) else { return [] }
         var events = move(to: wanted(for: code))
         keys[code] = keyCode
         repeatingKey = code
-        events.append(MacKey(keyCode: keyCode, pressed: true, flags: flags, isRepeat: false))
+        events.append(MacKey(keyCode: keyCode, pressed: true, flags: flags))
         return events
     }
 
-    /// The repeating key once more.
+    /// The repeating key once more. It is an ordinary press: macOS drops posted events that are marked as repeats.
     public mutating func repeatKey() -> [MacKey] {
         guard let code = repeatingKey, let keyCode = keys[code] else { return [] }
         var events = move(to: wanted(for: code))
-        events.append(MacKey(keyCode: keyCode, pressed: true, flags: flags, isRepeat: true))
+        events.append(MacKey(keyCode: keyCode, pressed: true, flags: flags))
         return events
     }
 
@@ -78,7 +77,7 @@ public struct MacKeyTranslator: Sendable {
 
     public mutating func releaseAll() -> [MacKey] {
         var events = keys.sorted { $0.key < $1.key }.map {
-            MacKey(keyCode: $0.value, pressed: false, flags: flags, isRepeat: false)
+            MacKey(keyCode: $0.value, pressed: false, flags: flags)
         }
         keys = [:]
         repeatingKey = nil
@@ -113,11 +112,11 @@ public struct MacKeyTranslator: Sendable {
         var events: [MacKey] = []
         for modifier in modifiers.subtracting(wanted).sorted() {
             modifiers.remove(modifier)
-            events.append(MacKey(keyCode: modifier.rawValue, pressed: false, flags: flags, isRepeat: false))
+            events.append(MacKey(keyCode: modifier.rawValue, pressed: false, flags: flags))
         }
         for modifier in wanted.subtracting(modifiers).sorted() {
             modifiers.insert(modifier)
-            events.append(MacKey(keyCode: modifier.rawValue, pressed: true, flags: flags, isRepeat: false))
+            events.append(MacKey(keyCode: modifier.rawValue, pressed: true, flags: flags))
         }
         return events
     }

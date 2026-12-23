@@ -48,21 +48,15 @@ struct MacInputRulesTests {
         #expect(scroll.end() == MacScroll(lines: false, x: 0, y: 0, phase: .ended))
     }
 
-    /// The Host counts in the pixels of the picture divided by the scale of `S`, whatever the Mac had to shrink.
-    @Test(arguments: [(1600, 1.0), (800, 2.0)])
-    func thePointerFollowsThePicture(pictureWidth: Int, factor: Double) {
+    @Test func thePointerIsCountedInPointsFromTheTopLeftOfTheWindow() {
         let window = CGRect(x: 100, y: 50, width: 800, height: 600)
-        let point = PointerMap.point(
-            x: 100 / factor, y: 40 / factor, showScale: 2, picture: CGSize(width: pictureWidth, height: pictureWidth * 3 / 4),
-            window: window)
-        #expect(point == CGPoint(x: 200, y: 90))
+        #expect(PointerMap.point(x: 100, y: 40, window: window) == CGPoint(x: 200, y: 90))
     }
 
+    /// The Host can be a moment behind a window that shrank.
     @Test func thePointerStaysInsideTheWindow() {
         let window = CGRect(x: 100, y: 50, width: 800, height: 600)
-        let picture = CGSize(width: 800, height: 600)
-        let outside = PointerMap.point(x: 4000, y: -20, showScale: 1, picture: picture, window: window)
-        #expect(window.contains(outside))
+        #expect(window.contains(PointerMap.point(x: 4000, y: -20, window: window)))
     }
 
     @Test(arguments: [
