@@ -35,3 +35,18 @@ command and never runs it. `Required` actions block Modes; `recommended` ones do
 Agent uses to detect support, missing packages, and how to install them.
 
 **Payload** — The Controller and Host scripts shipped inside the app, installed on each machine by the app.
+
+**Canvas** — An output of the Host that no screen shows. Host windows live on it while they are on the Mac.
+
+**Taken window** — A Host window that is on the Mac. **Give back** returns it to the Host's screen.
+
+**Sent window** — A Mac window that is shown on the Host. The original stays on the Mac.
+
+**Overview** — The full-screen view of the windows of both computers, from which the user goes to one or passes it.
+
+**Windows helper** — Diarchy Windows.app, the Mac process that the app starts for the windows of both computers.
+
+**Control channel**, **media channel** — The two SSH sessions of the windows helper: one places windows, the other
+carries pictures and input.
+
+**Engine** — The program on the Host that captures, encodes, decodes and handles input for passed windows.
