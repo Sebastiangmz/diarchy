@@ -1,17 +1,18 @@
 """Input into taken windows, against a real Hyprland in a lab. See tests/lab/engine.py for how to run it."""
 import os
+import re
 import signal
 import subprocess
 import time
 import unittest
 from unittest import mock
 
-from engine import (PYTHON, LabTest, active_address, clients, cursor, eventually, focus, lua, move_cursor, query,
+from engine import (PYTHON, Devices, LabTest, active_address, clients, cursor, eventually, focus, lua, move_cursor, query,
                     require_lab)
 
 # Evdev codes: positions on the keyboard. What they type is the layout's business.
 KEY_Q, KEY_E, KEY_LEFTBRACE, KEY_A, KEY_S, KEY_D = 16, 18, 26, 30, 31, 32
-KEY_F, KEY_LEFTSHIFT, KEY_KP1, KEY_RIGHTALT = 33, 42, 79, 100
+KEY_F, KEY_LEFTSHIFT, KEY_X, KEY_KP1, KEY_RIGHTALT = 33, 42, 45, 79, 100
 BTN_LEFT, BTN_RIGHT = 272, 273
 HOST_MONITOR = "WAYLAND-1"
 LOCKER = """
@@ -41,10 +42,10 @@ class InputTest(LabTest):
         window.ready()
         return window
 
-    def host_window(self, title: str, x: int = 100, y: int = 100):
+    def host_window(self, title: str, x: int = 100, y: int = 100, **options):
         """A window of the person at the host, on the screen they look at."""
         lua(f'hl.dispatch(hl.dsp.focus({{ monitor = "{HOST_MONITOR}" }}))')
-        window = self.window(title)
+        window = self.window(title, **options)
         target = f'window = "address:{window.address}"'
         lua(f'hl.dispatch(hl.dsp.window.float({{ action = "on", {target} }}))')
         lua(f"hl.dispatch(hl.dsp.window.resize({{ x = 500, y = 350, {target} }}))")
@@ -57,6 +58,16 @@ class InputTest(LabTest):
         stream = engine.capture(window.placement)
         engine.wait("V", stream)
         return engine, stream
+
+    def devices(self) -> Devices:
+        """The keyboard and mouse of the person at the host, or Lan Mouse."""
+        devices = Devices()
+        self.addCleanup(devices.close)
+        return devices
+
+    def assert_home(self, window, at: tuple, within: float = 5.0) -> None:
+        eventually(lambda: (active_address(), cursor()) == (window.address, at), timeout=within,
+                   what=f"focus {active_address()} and pointer {cursor()}, not {window.address} and {at}")
 
     def pointed(self, window, engine, stream: int, x: float, y: float) -> list:
         """Moves there and gives back where the window saw the pointer, in its own coordinates."""
@@ -338,6 +349,99 @@ class InputTest(LabTest):
                    what=f"releases, got {window.events('up')} {window.events('release')}")
         self.assertEqual({event["code"] for event in window.events("up")}, {KEY_A + 8, KEY_LEFTSHIFT + 8})
 
+    def test_something_else_moving_the_pointer_takes_it_home(self) -> None:
+        devices = self.devices()
+        host = self.host_window("working")
+        window = self.taken("borrowed")
+        engine, stream = self.open_stream(window)
+        focus(host.address)
+        move_cursor(222, 333)
+        self.borrowed(engine, stream, window)
+        engine.key(stream, KEY_LEFTSHIFT, True)
+        eventually(lambda: window.events("key"), what="a key down on the canvas")
+        time.sleep(0.3)
+        self.assertEqual(active_address(), window.address, "the engine's own actions are not somebody else's")
+
+        moved = time.monotonic()
+        devices.nudge(30, 10)
+        self.assert_home(host, (222, 333))
+        self.assertLess(time.monotonic() - moved, 0.25)
+        eventually(lambda: window.events("up"), what="the key is released")
+        devices.nudge(30, 10)
+        eventually(lambda: cursor() == (252, 343), what=f"the pointer goes on from there, not {cursor()}")
+        devices.tap(KEY_X)
+        eventually(lambda: host.text() == "x", what="a key typed at the host arrives there")
+
+        # Nothing of this asks for the pointer or the keyboard.
+        engine.leave(stream)
+        engine.locks(stream, num=True)
+        engine.key(stream, KEY_LEFTSHIFT, False)
+        engine.button(stream, False)
+        engine.wheel(stream, source=2)
+        time.sleep(0.3)
+        self.assertEqual((active_address(), cursor()), (host.address, (252, 343)))
+
+        engine.tap(stream, KEY_A)  # no `F` 1: the Mac does not know that the host had the pointer
+        eventually(lambda: window.text().endswith("a") and active_address() == window.address, what="borrowed again")
+        time.sleep(0.2)
+        devices.nudge(-10, 0)
+        self.assert_home(host, (252, 343))
+        engine.pointer(stream, 100, 250)
+        eventually(lambda: active_address() == window.address, what="the pointer borrows it again")
+        engine.focus(stream, False)
+        self.assert_home(host, (252, 343))
+
+    def test_a_pointer_that_was_not_taken_stays_where_its_user_has_it(self) -> None:
+        self.configured("cursor = { no_warps = true }", "cursor = { no_warps = false }")
+        devices = self.devices()
+        host = self.host_window("working")
+        window = self.taken("borrowed")
+        engine, stream = self.open_stream(window)
+        focus(host.address)
+        move_cursor(1500, 200)  # over no window
+        engine.tap(stream, KEY_A)
+        eventually(lambda: window.text() == "a", what="the key")
+        self.assertEqual(cursor(), (1500, 200))
+        time.sleep(0.2)
+        devices.nudge(30, 10)
+        eventually(lambda: active_address() == host.address, what="the focus is back")
+        time.sleep(0.2)
+        self.assertEqual(cursor(), (1530, 210))
+
+    def test_scrolling_a_window_without_the_keyboard_borrows_for_half_a_second(self) -> None:
+        host = self.host_window("working")
+        window = self.taken("scrolled")
+        engine, stream = self.open_stream(window)
+        focus(host.address)
+        move_cursor(222, 333)
+        engine.pointer(stream, 100, 250)
+        for _ in range(6):
+            engine.wheel(stream, dy=15, steps_y=120)
+            time.sleep(0.2)
+            self.assertEqual(active_address(), window.address, "it goes home while the user still scrolls")
+        last = time.monotonic()
+        self.assert_home(host, (222, 333))
+        self.assertGreater(time.monotonic() - last, 0.2)
+
+    def test_the_caps_lock_of_the_mac_does_not_stay_on_for_the_host(self) -> None:
+        host = self.host_window("working", trace=True)
+        window = self.taken("locked")
+        engine, stream = self.open_stream(window)
+        focus(host.address)
+        engine.focus(stream, True)
+        engine.locks(stream, caps=True)
+        engine.tap(stream, KEY_A)
+        eventually(lambda: window.text() == "A", what="caps lock on the canvas")
+        before = len(host.trace())
+        engine.focus(stream, False)
+        eventually(lambda: active_address() == host.address, what="home")
+        # What the window is told as it gets the keyboard; a letter of a real keyboard comes without a new word about it.
+        told = eventually(lambda: re.search(r"wl_keyboard#\d+\.modifiers\(([^)]*)\)", host.trace()[before:]),
+                          what="the modifiers at the host")
+        self.assertEqual(told.group(1).split(", ")[3], "0", f"locked modifiers at the host: {told.group(1)}")
+        engine.tap(stream, KEY_A)  # the Mac has said nothing new: it is still on there
+        eventually(lambda: window.text() == "AA", what=f"caps lock again, got {window.text()!r}")
+
     def test_released_when_the_stream_is_closed(self) -> None:
         window, engine, stream = self.held()
         engine.stop(stream)
@@ -360,12 +464,24 @@ class InputTest(LabTest):
         self.assert_released(window, timeout=1.5)
         self.assertEqual(engine.process.wait(5), 0)
 
-    def test_released_after_10_seconds_of_silence(self) -> None:
+    def test_a_silent_mac_keeps_no_key_repeating_and_after_10_seconds_nothing(self) -> None:
+        window, engine, stream = self.held(ping=False, acknowledge=False)
         started = time.monotonic()
-        window, engine, _ = self.held(ping=False, acknowledge=False)
+        eventually(lambda: window.events("up"), timeout=3, what="the letter is released")
+        self.assertGreater(time.monotonic() - started, 0.7)
+        time.sleep(1)
+        # What repeats by itself is up; a modifier and a button do no harm.
+        self.assertEqual([event["code"] for event in window.events("up")], [KEY_A + 8])
+        self.assertEqual(window.events("release"), [])
+        engine.key(stream, KEY_A, False)  # the release that was stuck in the network
         self.assert_released(window, timeout=15)
-        self.assertGreater(time.monotonic() - started, 10)
+        self.assertGreater(time.monotonic() - started, 8)
         self.assertEqual(engine.process.wait(5), 1)
+
+    def test_a_key_stays_down_while_the_mac_is_heard_from(self) -> None:
+        window, _, _ = self.held()
+        time.sleep(2.5)
+        self.assertEqual(window.events("up"), [])
 
     # Last by name: a lab cannot be unlocked again.
     def test_zz_nothing_is_typed_while_the_host_is_locked(self) -> None:

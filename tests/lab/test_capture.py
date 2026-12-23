@@ -370,6 +370,10 @@ class CaptureTest(LabTest):
         self.assertEqual(engine.wait("X", gone).json(), {"reason": "closed"})
         nothing = engine.capture({"address": "0x1"})
         self.assertEqual(engine.wait("X", nothing).json(), {"reason": "usage"})
+        # The address goes into a command for Hyprland.
+        hostile = engine.capture({"address": '"}))os.exit()--', "toplevel": "ffffffff", "output": "DIARCHY-W1",
+                                  "x": 0, "y": 0, "width": 10, "height": 10, "scale": 1})
+        self.assertEqual(engine.wait("X", hostile).json(), {"reason": "usage"})
 
     def test_200_streams_leave_neither_memory_nor_files_behind(self) -> None:
         window = self.window("repeated")
