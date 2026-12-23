@@ -171,8 +171,18 @@ struct HostWindowStateTests {
     @Test func aWindowClosedOrMovedOnTheHostClosesWithoutGivingBack() {
         var state = Self.live()
         #expect(state.handle(.gone) == [.closeStream, .close])
-        var fromStream = Self.live()
-        #expect(fromStream.handle(.streamClosed(reason: "closed")) == [.close])
+    }
+
+    /// The engine also says "closed" when it merely does not find the window. Giving back one that is gone does no harm,
+    /// keeping one that is still there would leave it on the canvas.
+    @Test func aStreamClosedByTheHostStillGivesTheWindowBack() {
+        var state = Self.live()
+        #expect(state.handle(.streamClosed(reason: "closed")) == [.give, .close])
+        var resizing = Self.live()
+        _ = resizing.handle(.sized(Self.wider))
+        _ = resizing.handle(.settled)
+        #expect(resizing.handle(.streamClosed(reason: "closed")) == [.close])
+        #expect(resizing.handle(.answered(Self.placement(Self.wider))) == [.give])
     }
 
     @Test func aWindowThatGoesWhileItIsTakenIsNotGivenBack() {

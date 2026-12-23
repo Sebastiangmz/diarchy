@@ -157,7 +157,9 @@ public struct HostWindowState: Sendable {
         case "disconnected": return wait()
         case "closed":
             streaming = false
-            return end()
+            // The engine also says this when it merely does not find the window. Giving back one that is gone does no
+            // harm, keeping one that is still there would leave it on the canvas: the same as closing it here.
+            return handle(.closedByUser)
         default:
             streaming = false
             phase = .failed
