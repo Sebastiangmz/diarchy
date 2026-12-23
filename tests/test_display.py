@@ -297,10 +297,13 @@ class DisplayCommandTests(unittest.TestCase):
                             if time.monotonic() > deadline:
                                 raise SystemExit(1)
                             time.sleep(0.02)
-                        if "workspaces" in step:
+                        if "workspaces" in step or "focus" in step:
                             path = Path(os.environ["FAKE_HYPR_STATE"])
                             state = json.loads(path.read_text())
-                            state["workspaces"] = step["workspaces"]
+                            state["workspaces"] = step.get("workspaces", state["workspaces"])
+                            if "focus" in step:  # the pointer moved there
+                                for monitor in state["monitors"]:
+                                    monitor["focused"] = monitor["name"] == step["focus"]
                             path.write_text(json.dumps(state))
                         if "line" in step:
                             print(step["line"], flush=True)
@@ -1089,12 +1092,78 @@ class DisplayCommandTests(unittest.TestCase):
                 self.assertEqual(commands, moves)
 
     def test_the_active_workspace_returns_to_the_panel_also_when_it_is_empty(self) -> None:
-        workspaces = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 7, "monitor": "DIARCHY", "windows": 0}]
+        workspaces = [{"id": 7, "monitor": "DIARCHY", "windows": 0}]
         commands = self.watch(
             [{"line": self.sunshine("CLIENT DISCONNECTED")}], until=lua_focus(7),
             monitors=self.monitors("DIARCHY", virtual=7), workspaces=workspaces,
         )
         self.assertEqual(commands[-2:], [lua_focus_monitor("eDP-1"), lua_focus(7)])
+
+    def test_disconnecting_from_an_empty_workspace_shows_the_windows(self) -> None:
+        workspaces = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 7, "monitor": "DIARCHY", "windows": 0}]
+        commands = self.watch(
+            [{"line": self.sunshine("CLIENT DISCONNECTED")}], until=lua_focus(2),
+            monitors=self.monitors("DIARCHY", virtual=7), workspaces=workspaces,
+        )
+        self.assertEqual(commands[-2:], [lua_focus_monitor("eDP-1"), lua_focus(2)])
+
+    # The pointer is on the virtual display, or Moonlight moves it there, before `CLIENT CONNECTED` is handled.
+
+    def test_a_client_that_arrives_on_an_empty_workspace_is_shown_the_windows(self) -> None:
+        for where, moves in (("eDP-1", [lua_move(2, "DIARCHY")]), ("DIARCHY", [])):
+            with self.subTest(windows_on=where):
+                result, commands = self.virtual_take(
+                    monitors=self.monitors("DIARCHY", panel=2 if moves else 9, virtual=5),
+                    workspaces=[{"id": 2, "monitor": where, "windows": 3}, {"id": 5, "monitor": "DIARCHY"}],
+                )
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual(commands, moves + [lua_focus(2)])
+
+    def test_the_workspace_the_panel_showed_is_preferred_over_a_hidden_one(self) -> None:
+        workspaces = [{"id": 1, "monitor": "DIARCHY", "windows": 1}, {"id": 2, "monitor": "eDP-1", "windows": 3}]
+        result, commands = self.virtual_take(
+            monitors=self.monitors("DIARCHY", panel=2, virtual=5), workspaces=workspaces)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(commands[-1], lua_focus(2))
+
+    def test_a_client_that_arrives_on_windows_changes_nothing_on_screen(self) -> None:
+        workspaces = [{"id": 3, "monitor": "DIARCHY", "windows": 1}, {"id": 4, "monitor": "eDP-1", "windows": 2}]
+        result, commands = self.virtual_take(
+            monitors=self.monitors("DIARCHY", panel=4, virtual=3), workspaces=workspaces,
+            until=lua_move(4, "DIARCHY"))
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(commands, [lua_move(4, "DIARCHY")])
+
+    def virtual_take(self, *, monitors: list[dict], workspaces: list[dict], until: list[str] | None = None):
+        """`watch` where the pointer reaches the virtual display after the first pass, then the client connects.
+        The workspaces are set at that moment: the first pass must not have moved them already."""
+        result, commands = self.virtual(
+            "watch", monitors=monitors, workspaces=[],
+            journal=[{"workspaces": workspaces, "focus": "DIARCHY", "line": self.sunshine("CLIENT CONNECTED")}],
+            socat_sequence=[{"until": json.dumps(until or lua_focus(2)), "exit": 23}],
+        )
+        return result, [command for command in commands if command != ["socat"]]
+
+    def test_quick_reconnects_keep_showing_the_windows(self) -> None:
+        result, commands = self.virtual(
+            "watch", monitors=self.monitors("eDP-1", panel=2, virtual=5),
+            workspaces=[{"id": 2, "monitor": "eDP-1", "windows": 3}],
+            journal=[
+                {"line": self.sunshine("CLIENT CONNECTED")},
+                {"wait": json.dumps(lua_focus(2)), "line": self.sunshine("CLIENT DISCONNECTED")},
+                {"wait": json.dumps(lua_focus(2)), "times": 2, "focus": "DIARCHY",
+                 "line": self.sunshine("CLIENT CONNECTED")},
+            ],
+            socat_sequence=[{"until": json.dumps(lua_focus(2)), "times": 3, "exit": 23}],
+        )
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual([command for command in commands if command != ["socat"]], [
+            lua_move(2, "DIARCHY"), lua_focus_monitor("DIARCHY"), lua_focus(2),
+            lua_move(2, "eDP-1"), lua_focus_monitor("eDP-1"), lua_focus(2),
+            lua_move(2, "DIARCHY"), lua_focus(2),
+        ])
+        shown = {m["name"]: (m.get("focused", False), m["activeWorkspace"]["id"]) for m in self.monitors_after}
+        self.assertEqual(shown["DIARCHY"], (True, 2))
 
     def test_disconnecting_does_not_take_the_focus_from_a_user_working_on_the_panel(self) -> None:
         workspaces = [{"id": 2, "monitor": "DIARCHY", "windows": 3}, {"id": 4, "monitor": "eDP-1", "windows": 0}]

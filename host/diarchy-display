@@ -194,8 +194,9 @@ focus_monitor() {
 }
 
 # All workspaces (id >= 1) on the headless output move to monitor $2 of the monitors $1. Then the one that was shown
-# there, else the first with windows, gets the focus, unless the user is working on a physical monitor (a workspace
-# with windows is in focus there). Special workspaces are moved by Hyprland itself.
+# there, else the first with windows, gets the focus (the shown one also when empty, if none has windows), unless the
+# user is working on a physical monitor (a workspace with windows is in focus there). Special workspaces are moved by
+# Hyprland itself.
 release_workspaces() {
   local monitors=$1 to=$2 workspaces selection moved shown focused workspace
   workspaces=$("$HYPRCTL_BIN" -j workspaces)
@@ -208,8 +209,8 @@ release_workspaces() {
       | (if $focused != null and $focused.name != $output and $focused.name != "FALLBACK"
             and any(.[]; .id == $focused.activeWorkspace.id and .monitor == $focused.name and (.windows // 0) > 0)
          then ""
-         elif any($moved[]; .id == $virtual) then $virtual
-         else $busy[0] // ""
+         else first($virtual | select(IN($busy[]))) // $busy[0]
+           // first($moved[] | select(.id == $virtual) | .id) // ""
          end) as $shown
       | "\([$moved[].id] | join(" ")):\($shown):\($focused.name // "")"')
   IFS=: read -r moved shown focused <<<"$selection"
@@ -224,9 +225,10 @@ release_workspaces() {
 # Every workspace moves to the headless output. When the output was there before ($2 = 1), the empty workspace that
 # Hyprland gave a physical monitor stays where it is. With $3 = 1 (a new output, or a client that just connected) a
 # focus that is not on the headless output goes there: to the workspace the user had in focus, else one with windows.
-# Otherwise the focus stays where the user put it.
+# The pointer may have put the focus there already: an empty workspace in it gives way to one with windows, first one
+# a physical monitor showed. Otherwise the focus stays where the user put it.
 capture_workspaces() {
-  local monitors=$1 existed=$2 take=$3 workspaces selection moved shown take_focus workspace
+  local monitors=$1 existed=$2 take=$3 workspaces selection moved shown switch workspace
   workspaces=$("$HYPRCTL_BIN" -j workspaces)
   selection=$(printf '%s\n' "$workspaces" |
     "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" --argjson existed "$existed" \
@@ -238,18 +240,19 @@ capture_workspaces() {
          | .id as $id
          | select($existed == 0 or (.windows // 0) > 0 or ($visible | index($id) | not))] as $moved
       | [(.[] | select(.monitor == $output and .id >= 1)), $moved[] | select((.windows // 0) > 0) | .id] as $busy
-      | ($take == 1 and $focused.name != $output) as $taking
-      | (if $taking | not then null
+      | ($take == 1 and $focused.name != $output) as $switch
+      | (if $take != 1 then null
+         elif $switch | not then
+           if any($busy[]; . == $virtual) then null else first($visible[] | select(IN($busy[]))) // $busy[0] end
          elif $existed == 0 and any($moved[]; .id == $focused.activeWorkspace.id) then $focused.activeWorkspace.id
          else first(($focused.activeWorkspace.id, $virtual) | select(IN($busy[]))) // $busy[0] // $moved[0].id
          end) as $shown
-      | "\([$moved[].id] | join(" ")):\($shown // ""):\(if $taking then 1 else 0 end)"')
-  IFS=: read -r moved shown take_focus <<<"$selection"
+      | "\([$moved[].id] | join(" ")):\($shown // ""):\(if $switch then 1 else 0 end)"')
+  IFS=: read -r moved shown switch <<<"$selection"
   for workspace in $moved; do
     move_workspace "$workspace" "$HEADLESS_OUTPUT"
   done
-  (( take_focus )) || return 0
-  focus_monitor "$HEADLESS_OUTPUT"
+  (( ! switch )) || focus_monitor "$HEADLESS_OUTPUT"
   [[ -z $shown ]] || focus_workspace "$shown"
 }
 
