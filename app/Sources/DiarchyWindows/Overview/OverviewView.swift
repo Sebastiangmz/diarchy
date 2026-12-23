@@ -25,6 +25,10 @@ struct OverviewView: View {
     }
 
     var body: some View {
+        if model.isOpen { overview }
+    }
+
+    @ViewBuilder private var overview: some View {
         let layout = model.layout
         // Read once: asking for it walks every window, which each card would otherwise repeat.
         let selection = model.selection
@@ -145,8 +149,7 @@ struct OverviewView: View {
             repeating: GridItem(.fixed(grid.card.width), spacing: OverviewLayout.spacing), count: grid.columns)
         let cells = LazyVGrid(columns: columns, spacing: OverviewLayout.spacing) {
             ForEach(cards) { card in
-                // Scrolled to with room for the selection's ring around it.
-                cell(card, size: grid.card, selected: selection == card.id).padding(4).id(card.id).padding(-4)
+                cell(card, size: grid.card, selected: selection == card.id)
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: cards.map(\.id))
@@ -157,16 +160,15 @@ struct OverviewView: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         cells
-                            .padding(5)
                             .frame(maxWidth: .infinity)
                             .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismiss))
                     }
+                    // Room for the selection's ring, also for the card that the arrows scroll to.
+                    .contentMargins([.horizontal, .vertical], 5, for: .scrollContent)
                     .onChange(of: selection) { _, selection in
                         if let selection { scroll.scrollTo(selection) }
                     }
                 }
-                // Each opening starts at the top, where the selection is.
-                .id(model.visit)
                 .frame(width: area.content.width + 10, height: area.content.height + 5)
                 .offset(x: -5, y: -5)
             } else {

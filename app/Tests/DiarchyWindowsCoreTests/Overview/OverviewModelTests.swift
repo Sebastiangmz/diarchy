@@ -198,6 +198,19 @@ struct OverviewModelTests {
         #expect(scene.dismissals == 0)
     }
 
+    @Test func withoutAccessibilityAJumpFocusesButKeepsThePanelAndSaysWhatToAllow() async {
+        let scene = Scene()
+        scene.session.windows = [hostWindow("a")]
+        scene.mac.canControl = false
+        scene.model.kvm = true
+        scene.model.open()
+        scene.model.activate(.host("a"))
+        await scene.settle()
+        #expect(scene.session.calls.filter { $0.hasPrefix("jump") } == ["jump a"])
+        #expect(scene.pointer.crossings.isEmpty && scene.dismissals == 0)
+        #expect(scene.model.problem(with: .host("a"))?.contains("Allow Accessibility") == true)
+    }
+
     @Test func closingThePanelBeforeTheHostAnswersLeavesThePointer() async {
         let scene = Scene()
         scene.session.windows = [hostWindow("a")]
