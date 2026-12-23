@@ -23,6 +23,8 @@ _Noreturn void die(const char *format, ...) __attribute__((format(printf, 1, 2))
 
 int64_t now_us(void);   // monotonic
 uint64_t wall_us(void); // since the epoch, for messages
+int64_t heard_us(void); // when bytes last came from the Mac, monotonic
+void send_ping(void);   // a `P`
 
 struct timer {
     void (*fire)(void *data);

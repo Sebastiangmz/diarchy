@@ -15,6 +15,7 @@
 #include "wlr-virtual-pointer-unstable-v1.h"
 
 enum { FIRST_BUTTON = 0x110, BUTTONS = 16, KEYS = 768, UNIT = 256 };
+enum { LOOK_EVERY_MS = 50, SCROLL_LINGER_MS = 500, KEY_SILENCE_US = 1000000 };
 enum { WHEEL_TICKS = 0, FINGER_MOVES = 1, FINGERS_LIFTED = 2 }; // the source of `W`
 // The canvases of the agent; nothing shows them, so nobody at the Host can be working there.
 #define CANVAS_PREFIX "DIARCHY-W"
@@ -39,6 +40,16 @@ static struct {
     char window[32], output[64];
     int x, y;
 } host;
+
+static void look(void *data);
+static void end_scrolling(void *data);
+static void release_repeating(void *data);
+// While the Mac has the Host's pointer: where the engine left it, to see that something else moves it.
+static struct timer watch = {.fire = look};
+static bool acted; // since the last look
+static int rest_x, rest_y;
+static struct timer scrolled = {.fire = end_scrolling};
+static struct timer stuck = {.fire = release_repeating};
 
 static uint32_t now_ms(void) { return now_us() / 1000; }
 
@@ -107,11 +118,12 @@ static xkb_mod_mask_t mod_mask(const char *name) {
 }
 
 static void send_modifiers(void) {
-    // Caps Lock and Num Lock are the Mac's, whatever its keys did here.
+    // Caps Lock and Num Lock are the Mac's, whatever its keys did here. Only while it has the focus: Hyprland tells every
+    // window the locks of all keyboards.
     xkb_mod_mask_t mine = mod_mask(XKB_MOD_NAME_CAPS) | mod_mask(XKB_MOD_NAME_NUM);
     zwp_virtual_keyboard_v1_modifiers(keyboard, xkb_state_serialize_mods(keys, XKB_STATE_MODS_DEPRESSED),
                                       xkb_state_serialize_mods(keys, XKB_STATE_MODS_LATCHED),
-                                      (xkb_state_serialize_mods(keys, XKB_STATE_MODS_LOCKED) & ~mine) | mac_locks,
+                                      (xkb_state_serialize_mods(keys, XKB_STATE_MODS_LOCKED) & ~mine) | (holder ? mac_locks : 0),
                                       xkb_state_serialize_layout(keys, XKB_STATE_LAYOUT_EFFECTIVE));
 }
 
@@ -132,9 +144,25 @@ static void create_keyboard(void) {
 static void press_key(uint16_t code, bool pressed) {
     if (code >= KEYS || key_down[code] == pressed) return;
     key_down[code] = pressed;
+    acted = true;
     zwp_virtual_keyboard_v1_key(keyboard, now_ms(), code, pressed);
     xkb_state_update_key(keys, code + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
     send_modifiers();
+    if (pressed && !stuck.due_us) timer_start(&stuck, KEY_SILENCE_US / 1000);
+}
+
+// Applications repeat a key that is down by themselves, and with the Mac silent its release may be stuck in the network.
+// Modifiers do not repeat: they stay.
+static void release_repeating(void *data) {
+    (void)data;
+    int64_t quiet = now_us() - heard_us();
+    bool repeating = false;
+    for (int code = 0; code < KEYS; code++) {
+        if (!key_down[code] || !xkb_keymap_key_repeats(keymap, code + 8)) continue;
+        if (quiet >= KEY_SILENCE_US) press_key(code, false);
+        else repeating = true;
+    }
+    if (repeating) timer_start(&stuck, (KEY_SILENCE_US - quiet) / 1000 + 1);
 }
 
 static void set_locks(uint8_t bits) {
@@ -169,6 +197,7 @@ static void press_button(uint16_t code, bool pressed) {
     int index = code - FIRST_BUTTON;
     if (!pointer || index < 0 || index >= BUTTONS || button_down[index] == pressed) return;
     button_down[index] = pressed;
+    acted = true;
     zwlr_virtual_pointer_v1_button(pointer, now_ms(), code, pressed);
     zwlr_virtual_pointer_v1_frame(pointer);
 }
@@ -213,6 +242,7 @@ static int64_t within(int64_t value, int64_t low, int64_t high) {
 // Lan Mouse has a strip that would take the pointer to the Mac.
 static void warp(const struct output *canvas, int64_t x, int64_t y) {
     int64_t width = canvas->width / canvas->scale * (int64_t)UNIT, height = canvas->height / canvas->scale * (int64_t)UNIT;
+    acted = true;
     zwlr_virtual_pointer_v1_motion_absolute(pointer, now_ms(), within(x, UNIT, width - UNIT - 1),
                                             within(y, UNIT, height - UNIT - 1), width, height);
     zwlr_virtual_pointer_v1_frame(pointer);
@@ -246,6 +276,7 @@ static void axis(uint32_t which, int32_t value, uint32_t source) {
 static void scroll(const uint8_t *p) {
     int32_t dx = get_u32(p), dy = get_u32(p + 4);
     int16_t steps_x = get_u16(p + 8), steps_y = get_u16(p + 10);
+    acted = true;
     if (p[12] == FINGERS_LIFTED) {
         for (uint32_t which = WL_POINTER_AXIS_VERTICAL_SCROLL; which <= WL_POINTER_AXIS_HORIZONTAL_SCROLL; which++) {
             zwlr_virtual_pointer_v1_axis_stop(pointer, now_ms(), which);
@@ -272,6 +303,7 @@ static void settle(void) { wl_display_roundtrip(wayland.display); }
 static void focus_window(const char *address) {
     char lua[128], legacy[96];
     settle();
+    acted = true;
     snprintf(lua, sizeof lua, "hl.dsp.focus({ window = \"address:%s\" })", address);
     snprintf(legacy, sizeof legacy, "focuswindow address:%s", address);
     hypr_dispatch(lua, legacy);
@@ -297,7 +329,8 @@ static void remember_host(void) {
     host.saved = true;
 }
 
-// Unless the user of the Host has gone to another window since: then the focus is theirs already.
+// Unless the user of the Host has gone to another window since: then the focus is theirs already. A pointer that is not
+// on a canvas is theirs too, and stays where it is.
 static void give_back(void) {
     if (!host.saved) return;
     host.saved = false;
@@ -305,12 +338,10 @@ static void give_back(void) {
     char now[32];
     bool canvas;
     active_window(now, &canvas);
+    if (now[0] && !canvas) return;
     int x, y;
-    if (now[0]) {
-        if (!canvas) return;
-    } else if (!cursor_position(&x, &y) || !output_at(x, y) || !is_canvas(output_at(x, y))) {
-        return;
-    }
+    bool borrowed = !cursor_position(&x, &y) || (output_at(x, y) && is_canvas(output_at(x, y)));
+    if (!now[0] && !borrowed) return;
     char lua[128], legacy[96];
     if (host.window[0]) focus_window(host.window);
     // Without one, or when it has closed: the screen it was on, so that the keys of the Host stay off the canvas.
@@ -320,15 +351,40 @@ static void give_back(void) {
         hypr_dispatch(lua, legacy);
     }
     // After the focus, which takes the pointer to the middle of the window it goes to.
+    if (!borrowed) host.x = x, host.y = y;
     snprintf(lua, sizeof lua, "hl.dsp.cursor.move({ x = %d, y = %d })", host.x, host.y);
     snprintf(legacy, sizeof legacy, "movecursor %d %d", host.x, host.y);
     hypr_dispatch(lua, legacy);
 }
 
 static void let_go(void) {
+    timer_stop(&watch);
+    timer_stop(&scrolled);
     release_all();
-    give_back();
     holder = NULL;
+    if (mac_locks) send_modifiers(); // without them, before the focus moves
+    give_back();
+}
+
+// Only the engine moves a borrowed pointer. When it moved by itself, somebody else wants it: KVM, or the Host's own mouse.
+static void look(void *data) {
+    (void)data;
+    int x, y;
+    if (acted) {
+        settle();
+        acted = !cursor_position(&rest_x, &rest_y);
+    } else if (cursor_position(&x, &y) && (x != rest_x || y != rest_y)) {
+        return let_go();
+    }
+    timer_start(&watch, LOOK_EVERY_MS);
+}
+
+// Scrolling over a window that never gets the keyboard: nothing else says when the Mac is done with the Host.
+static void end_scrolling(void *data) {
+    (void)data;
+    if (keyboard_in) return;
+    if (any_button_down()) return timer_start(&scrolled, SCROLL_LINGER_MS);
+    let_go();
 }
 
 // The Mac's keyboard left this window, or its stream is over. The focus goes home unless the Mac types in another one.
@@ -348,6 +404,8 @@ static bool bring_forward(struct input_target *target, bool pressing) {
         release_all();
         remember_host();
         holder = target;
+        acted = true;
+        timer_start(&watch, LOOK_EVERY_MS);
     }
     use_pointer_of(canvas);
     if (!changed && !pressing) return true;
@@ -368,7 +426,9 @@ void input_message(struct input_target *target, const struct message *message) {
         if (message->size < 8) return;
         target->x = get_u32(p), target->y = get_u32(p + 4);
         target->pointed = true;
-        if (bring_forward(target, false)) move_pointer(target);
+        if (!bring_forward(target, false)) return;
+        move_pointer(target);
+        if (scrolled.due_us) timer_start(&scrolled, SCROLL_LINGER_MS);
         break;
     case 'L':
         if (holder != target) return;
@@ -388,12 +448,14 @@ void input_message(struct input_target *target, const struct message *message) {
         break;
     case 'W':
         if (message->size < 13) return;
-        if (p[12] == FINGERS_LIFTED) {
-            if (holder == target) scroll(p);
-        } else if (target->pointed && bring_forward(target, true)) {
+        if (p[12] != FINGERS_LIFTED) {
+            if (!target->pointed || !bring_forward(target, true)) return;
             move_pointer(target);
-            scroll(p);
+        } else if (holder != target) {
+            return;
         }
+        scroll(p);
+        if (!keyboard_in) timer_start(&scrolled, SCROLL_LINGER_MS);
         break;
     case 'K':
         if (message->size < 3) return;

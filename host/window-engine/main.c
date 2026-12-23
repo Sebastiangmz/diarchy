@@ -72,6 +72,13 @@ static int64_t clock_us(clockid_t clock) {
 }
 int64_t now_us(void) { return clock_us(CLOCK_MONOTONIC); }
 uint64_t wall_us(void) { return clock_us(CLOCK_REALTIME); }
+int64_t heard_us(void) { return last_heard; }
+
+void send_ping(void) {
+    uint8_t token[8];
+    put_u64(token, now_us());
+    wire_send('P', 0, token, sizeof token, NULL, 0);
+}
 
 void timer_stop(struct timer *timer) {
     if (!timer->due_us) return;
@@ -101,8 +108,13 @@ static int fire_timers(void) {
     return left <= 0 ? 0 : (int)((left + 999) / 1000);
 }
 
+// The address goes into a command for Hyprland: only what it calls a window.
+static bool is_address(const char *text) {
+    return !strncmp(text, "0x", 2) && text[2] && !text[2 + strspn(text + 2, "0123456789abcdefABCDEF")];
+}
+
 bool placement_read(const struct message *message, struct placement *out) {
-    return json_string(message, "address", out->address, sizeof out->address) &&
+    return json_string(message, "address", out->address, sizeof out->address) && is_address(out->address) &&
            json_string(message, "toplevel", out->toplevel, sizeof out->toplevel) &&
            json_string(message, "output", out->output, sizeof out->output) && json_int(message, "x", &out->x) &&
            json_int(message, "y", &out->y) && json_int(message, "width", &out->width) &&
@@ -179,9 +191,7 @@ static struct timer heartbeat;
 static void beat(void *data) {
     (void)data;
     if (now_us() - last_heard > SILENCE_LIMIT_US) die("the Mac is silent");
-    uint8_t token[8];
-    put_u64(token, now_us());
-    wire_send('P', 0, token, sizeof token, NULL, 0);
+    send_ping();
     timer_start(&heartbeat, PING_EVERY_MS);
 }
 
@@ -215,8 +225,10 @@ int main(void) {
     for (;;) {
         int wait = fire_timers();
         remove_ended_streams();
-        while (wl_display_prepare_read(wayland.display)) wl_display_dispatch_pending(wayland.display);
-        remove_ended_streams();
+        while (wl_display_prepare_read(wayland.display)) {
+            wl_display_dispatch_pending(wayland.display);
+            remove_ended_streams();
+        }
         wl_display_flush(wayland.display);
         struct pollfd ready[] = {
             {wl_display_get_fd(wayland.display), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}, {signals, POLLIN, 0}};

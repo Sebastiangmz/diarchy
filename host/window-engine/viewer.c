@@ -33,6 +33,12 @@ enum {
     TAG_RETRY_MS = 20,
     CAPS_MASK = 2,
     NUM_MASK = 16,
+    // While a key is down the Mac has to hear from here, or it takes the network for stopped and ends the repeating.
+    KEY_PING_MS = 300,
+    // The compositor gives no frame callback for a window that nobody sees.
+    UNSEEN_US = 500 * 1000,
+    // As many as the Mac has on the way.
+    PICTURES_ON_THE_WAY = 2,
 };
 
 static const uint16_t modifier_keys[] = {KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTCTRL,  KEY_RIGHTCTRL,
@@ -61,6 +67,10 @@ struct viewer {
     struct wp_viewport *viewport, *video_viewport;
     struct wp_fractional_scale_v1 *fraction;
     struct wl_callback *frame, *sync;
+    int64_t frame_asked_us;
+    // Acknowledgements that wait until the compositor shows a picture again.
+    uint8_t unseen[PICTURES_ON_THE_WAY][4];
+    int unseen_count;
     struct timer tag_retry;
     int tag_tries;
     bool configured, mapped, tagged;
@@ -323,9 +333,22 @@ static const struct wl_pointer_listener pointer_listener = {
 
 // ---------------------------------------------------------------- keyboard
 
+static void ping_while_down(void *data);
+static struct timer key_ping = {.fire = ping_while_down};
+
+static void ping_while_down(void *data) {
+    (void)data;
+    for (int code = 0; code < KEY_CNT; code++) {
+        if (!seat.down[code]) continue;
+        send_ping();
+        return timer_start(&key_ping, KEY_PING_MS);
+    }
+}
+
 static void send_key(uint16_t code, bool pressed) {
     if (code >= KEY_CNT || seat.down[code] == pressed) return;
     seat.down[code] = pressed;
+    if (pressed && !key_ping.due_us) timer_start(&key_ping, KEY_PING_MS);
     send_u16_flag('K', seat.keyed->stream, code, pressed);
 }
 
@@ -568,6 +591,8 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time) 
     struct viewer *v = data;
     wl_callback_destroy(callback);
     v->frame = NULL;
+    for (int i = 0; i < v->unseen_count; i++) wire_send('A', v->stream, v->unseen[i], sizeof v->unseen[i], NULL, 0);
+    v->unseen_count = 0;
     present(v);
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
@@ -603,6 +628,7 @@ static void present(struct viewer *v) {
     wl_surface_attach(v->video, p->buffer, 0, 0);
     wl_surface_damage_buffer(v->video, 0, 0, INT32_MAX, INT32_MAX);
     v->frame = wl_surface_frame(v->video);
+    v->frame_asked_us = now_us();
     wl_callback_add_listener(v->frame, &frame_listener, v);
     layout(v);
     free_pictures(old);
@@ -731,8 +757,12 @@ static void decode(struct viewer *v, const uint8_t *data, uint32_t size) {
 
 static void video(struct viewer *v, const uint8_t *data, uint32_t size) {
     if (size < 17) return;
-    // Every picture is acknowledged, also those that are dropped or broken: the Mac waits for it.
-    wire_send('A', v->stream, data, 4, NULL, 0);
+    // Every picture is acknowledged, also those that are dropped or broken: the Mac waits for it. While nobody sees the
+    // window the acknowledgement waits, so that the Mac stops sending.
+    if (v->frame && now_us() - v->frame_asked_us > UNSEEN_US && v->unseen_count < PICTURES_ON_THE_WAY)
+        memcpy(v->unseen[v->unseen_count++], data, sizeof v->unseen[0]);
+    else
+        wire_send('A', v->stream, data, 4, NULL, 0);
     bool key = data[16] & 1;
     if (v->broken && !key) {
         if (!v->asked_key) ask_for_key(v);
