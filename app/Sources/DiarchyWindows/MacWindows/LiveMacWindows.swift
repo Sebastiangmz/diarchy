@@ -150,7 +150,7 @@ final class LiveMacWindows: MacWindowSource {
 
     private func list() {
         var owners: [pid_t: WindowOwner] = [:]
-        var listed = MacWindowRules.windows(WindowList.onScreen(), ownPID: getpid()) { pid in
+        var listed = MacWindowRules.windows(WindowList.onScreen(), ownPID: getpid(), canRecord: canRecordScreen) { pid in
             if let owner = owners[pid] { return owner }
             owners[pid] = Self.owner(of: pid)
             return owners[pid]

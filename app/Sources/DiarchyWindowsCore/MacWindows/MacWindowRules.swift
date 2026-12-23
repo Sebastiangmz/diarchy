@@ -50,11 +50,12 @@ public enum MacWindowRules {
     /// The windows a person would call windows, in the order given. Menus, the Dock, the wallpaper, the notch and menu bar
     /// tools are on other layers, overlays are invisible, tiny or protected, and tools without a Dock icon only count with a
     /// window that has a title.
+    /// `canRecord`: this program has the Screen Recording permission. Without it macOS calls every window protected.
     public static func windows(
-        _ records: [WindowRecord], ownPID: pid_t, owner: (pid_t) -> WindowOwner?
+        _ records: [WindowRecord], ownPID: pid_t, canRecord: Bool, owner: (pid_t) -> WindowOwner?
     ) -> [MacWindow] {
         records.compactMap { record in
-            guard record.layer == 0, record.alpha > 0, !record.protected, record.pid != ownPID,
+            guard record.layer == 0, record.alpha > 0, !(canRecord && record.protected), record.pid != ownPID,
                 record.frame.width >= 100, record.frame.height >= 50,
                 let owner = owner(record.pid), owner.policy != .background,
                 owner.policy == .regular || !record.title.isEmpty,

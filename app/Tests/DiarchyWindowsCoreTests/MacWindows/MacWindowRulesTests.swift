@@ -53,8 +53,10 @@ private let owners: [pid_t: WindowOwner] = [
 
 @MainActor
 struct MacWindowRulesTests {
-    private func listed(ownPID: pid_t = 1) -> [MacWindow] {
-        MacWindowRules.windows(recorded.compactMap(WindowRecord.init), ownPID: ownPID) { owners[$0] }
+    private func listed(_ entries: [[String: Any]]? = nil, ownPID: pid_t = 1, canRecord: Bool = true) -> [MacWindow] {
+        MacWindowRules.windows((entries ?? recorded).compactMap(WindowRecord.init), ownPID: ownPID, canRecord: canRecord) {
+            owners[$0]
+        }
     }
 
     @Test func onlyRealWindowsAreListedFrontToBack() {
@@ -63,6 +65,16 @@ struct MacWindowRulesTests {
 
     @Test func ownProcessIsLeftOut() {
         #expect(listed(ownPID: 11).map(\.id) == [12, 15])
+    }
+
+    /// As recorded on macOS 27: without the Screen Recording permission no window has a title and all are protected.
+    @Test func withoutThePermissionTheWindowsOfOrdinaryApplicationsAreListed() {
+        let hidden = recorded.map { entry in
+            entry.merging(["kCGWindowSharingState": 0]) { $1 }.filter { $0.key != "kCGWindowName" }
+        }
+        let ids = listed(hidden, canRecord: false).map(\.id)
+        #expect(ids.contains(6) && ids.contains(15))
+        #expect(!ids.contains(7) && !ids.contains(12) && !ids.contains(13))
     }
 
     @Test func theEntryBecomesAWindow() throws {
