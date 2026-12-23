@@ -65,7 +65,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     func start() async throws(HostRequestError) {
         let configuration = queue.sync { () -> SCStreamConfiguration in
             configured = wanted()
-            return configuration()
+            return streamConfiguration()
         }
         let capture = SCStream(filter: filter, configuration: configuration, delegate: self)
         do {
@@ -162,7 +162,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         return (picture, CGRect(origin: offset, size: window), CMTime(value: 1, timescale: still ? 10 : 60))
     }
 
-    private func configuration() -> SCStreamConfiguration {
+    private func streamConfiguration() -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
         configuration.width = Int(configured.picture.width)
         configuration.height = Int(configured.picture.height)
@@ -197,7 +197,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         let size = wanted()
         guard size != configured, let capture else { return }
         configured = size
-        capture.updateConfiguration(configuration()) { _ in }
+        capture.updateConfiguration(streamConfiguration()) { _ in }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
