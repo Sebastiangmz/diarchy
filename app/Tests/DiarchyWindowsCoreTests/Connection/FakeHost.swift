@@ -19,8 +19,21 @@ struct FakeHostPrograms {
 
     var commands: HostCommands {
         HostCommands(
-            control: ["/usr/bin/python3", file("control.py").path], media: ["/usr/bin/python3", file("media.py").path])
+            control: [Self.python, file("control.py").path], media: [Self.python, file("media.py").path])
     }
+
+    /// The interpreter itself. `/usr/bin/python3` is a launcher that looks for Xcode when the answer is not cached yet, as
+    /// on a new CI machine: about a second of work for each of the dozens of programs that the tests start at once.
+    private static let python: String = {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "python3"]
+        process.standardOutput = output
+        try! process.run()
+        // Not `waitUntilExit`: it runs the main run loop, where another test can ask for this value meanwhile.
+        return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
 
     func file(_ name: String) -> URL { directory.appendingPathComponent(name) }
 

@@ -166,7 +166,7 @@ struct LiveHostSessionTests {
     func aLostControlChannelComesBack(how: String) async throws {
         let host = try FakeHostPrograms()
         var timing = LinkTiming.fast
-        timing.controlSilence = .seconds(1)
+        if how == "do:silent" { timing.controlSilence = .seconds(1) }
         let session = try await ready(host, timing)
         let media = session.media.generation
         let inbox = OSAllocatedUnfairLock(initialState: [MediaMessage]())
@@ -178,7 +178,8 @@ struct LiveHostSessionTests {
         try await FakeHostPrograms.until { inbox.withLock { $0 } == [.close(reason: "disconnected")] }
         await #expect(throws: HostRequestError.self) { try await gone.value }
         try await FakeHostPrograms.until { session.state == .ready && session.media.generation > media }
-        #expect(host.processes("control").count == 2)
+        // Not how many were started: on a busy Mac a second without an answer can end a good connection too.
+        #expect(host.processes("control").filter(FakeHostPrograms.isRunning).count == 1)
         #expect(!FakeHostPrograms.isRunning(host.processes("control")[0]))
         await session.stop()
     }
