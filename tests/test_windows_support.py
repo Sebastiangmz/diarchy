@@ -50,6 +50,7 @@ class FakeHyprland:
         self.commands: list[str] = []
         self.requests: list[str] = []  # queries too
         self.refusing: list[str] = []  # a command that holds one of these is refused
+        self.closing: tuple[str, str] | None = None  # after a command that holds the first, the second is closed
         self.unlisted: set[str] = set()  # X11 menus and tooltips: no capture sees them
         self.unplugged: tuple | None = None
         self.journal_at_first_move: dict | None = None
@@ -89,6 +90,9 @@ class FakeHyprland:
                     reply = "error: refused"
                 else:
                     reply = self._reply(command)
+                if self.closing and self.closing[0] in command:
+                    self.close_window(self.closing[1])
+                    self.closing = None
             try:
                 connection.sendall(reply.encode())
             except OSError:

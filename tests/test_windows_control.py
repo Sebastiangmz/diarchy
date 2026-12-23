@@ -300,14 +300,15 @@ class PlacementTests(WindowsCase):
         self.wait_for(lambda: not self.canvases(), "the canvas to go at once", 1)
 
     def test_a_window_that_closes_while_it_is_taken(self) -> None:
-        self.hypr.add("0xa")
         channel = self.channel()
-        answer = channel.post("take", address="0xa", width=700, height=500, scale=2)
-        self.wait_for(lambda: self.hypr.journal_at_first_move is not None, "the move")
-        self.hypr.close_window("0xa")
-        self.assertEqual(channel.answer(answer)["error"]["code"], "not_found")
-        channel.request("ping")
-        self.assertFalse(self.journal.exists())
+        for step in ("window.move({ workspace", "window.resize("):
+            with self.subTest(step=step):
+                self.hypr.add("0xa")
+                self.hypr.closing = (step, "0xa")
+                self.assertEqual(channel.refused("take", address="0xa", width=700, height=500, scale=2), "not_found")
+                self.assertIsNone(self.hypr.closing, "it was closed at this step")
+                channel.request("ping")
+                self.assertFalse(self.journal.exists())
 
     def test_windows_that_leave_and_windows_that_appear(self) -> None:
         self.hypr.add("0xa", pid=70)
