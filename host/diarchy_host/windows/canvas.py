@@ -30,6 +30,13 @@ class Area:
     height: int
 
     @property
+    def middle(self) -> tuple[int, int]:
+        return self.x + self.width // 2, self.y + self.height // 2
+
+    def contains(self, x: int, y: int) -> bool:
+        return self.x <= x < self.x + self.width and self.y <= y < self.y + self.height
+
+    @property
     def room(self) -> tuple[int, int]:
         """The largest window that fits."""
         return max(1, self.width - MARGIN), max(1, self.height - MARGIN)
@@ -39,11 +46,19 @@ class Area:
         return self.x + self.width - MARGIN - width, self.y + self.height - MARGIN - height
 
 
+def box(monitor: dict) -> Area:
+    """The whole output in the logical pixels of the layout."""
+    scale = monitor.get("scale") or 1
+    width, height = round(monitor["width"] / scale), round(monitor["height"] / scale)
+    if monitor.get("transform", 0) % 2:  # turned on its side
+        width, height = height, width
+    return Area(monitor["x"], monitor["y"], width, height)
+
+
 def usable_area(monitor: dict) -> Area:
     left, top, right, bottom = monitor.get("reserved") or (0, 0, 0, 0)
-    scale = monitor.get("scale") or 1
-    return Area(monitor["x"] + left, monitor["y"] + top,
-                round(monitor["width"] / scale) - left - right, round(monitor["height"] / scale) - top - bottom)
+    whole = box(monitor)
+    return Area(whole.x + left, whole.y + top, whole.width - left - right, whole.height - top - bottom)
 
 
 class Canvases:
@@ -51,6 +66,19 @@ class Canvases:
         self.hypr = hypr
         # Logical size of each canvas that this process set up, by scale.
         self.sizes: dict[int, tuple[int, int]] = {}
+        # The workspace each canvas had from the start, by scale.
+        self.workspaces: dict[int, int] = {}
+
+    def own_workspace(self, monitor: dict) -> int:
+        """Where the windows of this canvas are. Without a real screen Hyprland moves every other workspace to it."""
+        return self.workspaces.get(scale_of(monitor["name"]), monitor["activeWorkspace"]["id"])
+
+    def adopt(self, monitor: dict) -> None:
+        """A canvas of an earlier channel keeps its size, so that its windows stay where they are."""
+        scale = scale_of(monitor["name"])
+        whole = box(monitor)
+        self.sizes[scale] = (whole.width, whole.height)
+        self.workspaces[scale] = monitor["activeWorkspace"]["id"]
 
     def monitor(self, scale: int) -> dict | None:
         return next((monitor for monitor in self.hypr.monitors() if monitor["name"] == NAMES[scale]), None)
@@ -96,16 +124,19 @@ class Canvases:
         for _ in range(_APPEAR_TRIES):
             monitor = self.monitor(scale)
             if monitor is not None and monitor.get("activeWorkspace", {}).get("id", 0) > 0:
+                self.workspaces[scale] = monitor["activeWorkspace"]["id"]
                 return monitor
             await asyncio.sleep(_APPEAR_STEP)
         raise HyprError(f"the output {NAMES[scale]} did not appear")
 
     def empty(self) -> list[int]:
-        """The scales of the canvases that no window is on."""
-        occupied = {client["monitor"] for client in self.hypr.clients()}
+        """The scales of the canvases that none of their windows is on."""
+        occupied = {(client["monitor"], client["workspace"].get("id")) for client in self.hypr.clients()}
         return [scale for monitor in self.hypr.monitors()
-                if (scale := scale_of(monitor["name"])) is not None and monitor["id"] not in occupied]
+                if (scale := scale_of(monitor["name"])) is not None
+                and (monitor["id"], self.own_workspace(monitor)) not in occupied]
 
     def remove(self, scale: int) -> None:
         self.hypr.remove_output(NAMES[scale])
         self.sizes.pop(scale, None)
+        self.workspaces.pop(scale, None)

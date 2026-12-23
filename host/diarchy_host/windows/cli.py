@@ -7,7 +7,7 @@ import os
 import signal
 import sys
 
-from diarchy_host.windows import control, media
+from diarchy_host.windows import control, log, media
 from diarchy_host.windows.hypr import HyprError, Hyprland, Instance, find_instance
 from diarchy_host.windows.journal import Journal, own
 
@@ -16,7 +16,7 @@ NO_SESSION = "Nobody is logged in to Hyprland on the host."
 
 
 def _fail(message: str) -> int:
-    print(f"diarchy-windows: {message}", file=sys.stderr)
+    log(message)
     return 1
 
 

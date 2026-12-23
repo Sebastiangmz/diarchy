@@ -5,6 +5,7 @@ import json
 import signal
 import subprocess
 import sys
+import time
 import unittest
 
 from tests.test_windows_support import ROOT, SCREENS, SIGNATURE, WINDOWS, Channel, WindowsCase, jpeg
@@ -56,7 +57,73 @@ class HelloTests(WindowsCase):
         self.hypr.emit("windowtitlev2", "a,renamed")
         channel.event("windows", lambda event: event["windows"][0]["title"] == "renamed")
         self.hypr.locked = True  # no event tells that
-        channel.event("windows", lambda event: event["locked"])
+        channel.event("windows", lambda event: event["locked"], timeout=8)
+
+    def test_while_nothing_is_away_hyprland_is_left_alone(self) -> None:
+        self.hypr.add("0xa")
+        channel = self.channel()
+        channel.event("windows")
+        time.sleep(0.5)
+        asked = len(self.hypr.requests)
+        time.sleep(2)
+        self.assertLess(len(self.hypr.requests) - asked, 10)
+        channel.take("0xa")  # and is watched again as soon as a window is away
+        self.hypr.locked = True
+        channel.event("windows", lambda event: event["locked"], timeout=2)
+
+    def test_a_title_that_keeps_changing_is_sent_once_a_second_and_the_rest_at_once(self) -> None:
+        self.hypr.add("0xa", title="0")
+        channel = self.channel()
+        channel.event("windows")
+        started, sent = time.monotonic(), []
+        for number in range(1, 26):
+            self.hypr.clients["0xa"]["title"] = str(number)
+            self.hypr.emit("windowtitlev2", f"a,{number}")
+            time.sleep(0.1)
+        while not sent or sent[-1] != "25":
+            sent.append(channel.event("windows")["windows"][0]["title"])
+        self.assertLessEqual(len(sent), time.monotonic() - started + 1)
+        self.hypr.add("0xb")
+        self.hypr.emit("openwindow", "b,1,foot,window")
+        before = time.monotonic()
+        channel.event("windows", lambda event: len(event["windows"]) == 2)
+        self.assertLess(time.monotonic() - before, 0.7)
+
+    def test_x11_menus_and_tooltips_stay_on_the_host(self) -> None:
+        self.hypr.add("0xa", xwayland=True, pid=70)
+        channel = self.channel()
+        channel.take("0xa")
+        workspace = self.hypr.monitor("DIARCHY-W2")["activeWorkspace"]["id"]
+        with self.hypr.lock:
+            self.hypr.add("0xd", workspace=workspace, pid=70, xwayland=True, floating=True, size=[102, 89], at=[5, 5])
+            self.hypr.unlisted.add("0xd")
+        self.hypr.add("0xe", workspace=workspace, pid=70, xwayland=True, floating=True, size=[300, 200])
+        self.hypr.emit("openwindow", f"e,{workspace},app,dialog")
+        self.assertEqual(channel.event("opened")["window"]["address"], "0xe")
+        listed = channel.event("windows", lambda event: any(w["address"] == "0xe" for w in event["windows"]))
+        self.assertEqual(sorted(window["address"] for window in listed["windows"]), ["0xa", "0xe"])
+        self.assertEqual(self.hypr.clients["0xd"]["at"], [5, 5], "not placed")
+        self.assertEqual(channel.refused("take", address="0xd", width=100, height=90, scale=2), "not_found")
+
+    def test_every_hello_and_reload_tells_hyprland_to_release_the_keys_of_a_dead_engine(self) -> None:
+        channel = self.channel()
+        option = ('eval hl.device({ name = "hl-virtual-keyboard-diarchy-window-engine", '
+                  "release_pressed_on_close = true })")
+        self.wait_for(lambda: self.hypr.commands.count(option) == 1, "the option")
+        self.hypr.reload()
+        self.wait_for(lambda: self.hypr.commands.count(option) == 2, "the option again")
+        channel.request("ping")
+
+    def test_a_refusal_after_a_reload_does_not_end_the_channel(self) -> None:
+        self.hypr.add("0xa")
+        channel = self.channel()
+        channel.take("0xa")
+        self.hypr.refusing = ["set_prop"]
+        self.hypr.reload()
+        self.wait_for(lambda: any("set_prop" in command for command in self.hypr.commands[-5:]), "the refused call")
+        time.sleep(0.3)
+        channel.request("ping")
+        self.assertNotEqual(self.hypr.clients["0xa"]["monitor"], 0, "it stayed on the canvas")
 
 
 class PlacementTests(WindowsCase):
@@ -135,6 +202,82 @@ class PlacementTests(WindowsCase):
         self.assertEqual(self.hypr.workspaces[4], "eDP-1")
         self.assertEqual(self.hypr.clients["0xa"]["monitor"], 0)
 
+    def test_resizing_leaves_the_focus_and_the_pointer_on_the_window(self) -> None:
+        self.hypr.add("0xa")
+        channel = self.channel()
+        channel.take("0xa")
+        self.hypr.focus("0xa")  # as the engine does before input
+        cursor = list(self.hypr.cursor)
+        channel.request("resize", address="0xa", width=600, height=400, scale=2)
+        self.assertEqual((self.hypr.active, self.hypr.cursor), ("0xa", cursor))
+        self.assertTrue(self.hypr.monitor("DIARCHY-W2")["focused"])
+
+    def test_giving_back_the_focused_window_leaves_no_pointer_on_a_canvas(self) -> None:
+        self.hypr.add("0xa")
+        channel = self.channel()
+        channel.take("0xa")
+        self.hypr.focus("0xa")
+        channel.request("give", address="0xa")
+        self.assertEqual(self.hypr.cursor, [960, 540], "the middle of the screen")
+        self.assertTrue(self.hypr.monitor("eDP-1")["focused"])
+
+    def test_the_pointer_stays_with_the_window_the_mac_types_in(self) -> None:
+        self.hypr.add("0xa")
+        self.hypr.add("0xb")
+        channel = self.channel()
+        channel.take("0xa")
+        channel.take("0xb")
+        self.hypr.focus("0xb")
+        cursor = list(self.hypr.cursor)
+        channel.request("give", address="0xa")
+        self.assertEqual((self.hypr.active, self.hypr.cursor), ("0xb", cursor))
+
+    def test_without_a_screen_nothing_is_touched(self) -> None:
+        self.hypr.add("0xa", pid=70)
+        self.hypr.add("0xb", workspace=2, pid=70)
+        self.hypr.add("0xc", workspace=3)
+        channel = self.channel()
+        channel.take("0xa")
+        self.hypr.unplug()
+        time.sleep(1.5)
+        self.assertEqual([self.hypr.clients[a]["workspace"]["id"] for a in ("0xb", "0xc")], [2, 3])
+        self.assertFalse(self.hypr.clients["0xb"]["floating"])
+        self.assertEqual([event for event in channel.events if event.get("event") in ("opened", "gone")], [])
+        self.hypr.plug()
+        channel.request("give", address="0xa")
+        self.assertEqual({a: c["monitor"] for a, c in self.hypr.clients.items()}, {"0xa": 0, "0xb": 0, "0xc": 0})
+
+    def test_a_window_that_hyprland_will_not_move_back_is_tried_again(self) -> None:
+        self.hypr.add("0xa")
+        channel = self.channel()
+        channel.take("0xa")
+        self.hypr.refusing = ["follow = false"]
+        self.assertEqual(channel.refused("give", address="0xa"), "hyprland")
+        self.hypr.refusing = []
+        self.wait_for(lambda: self.hypr.clients["0xa"]["monitor"] == 0, "the second try")
+        self.wait_for(lambda: not self.journal.exists(), "nothing owed")
+
+    def test_a_floating_window_keeps_its_place_on_a_screen_that_moved(self) -> None:
+        self.hypr.add("0xa", floating=True, at=[100, 200], size=[300, 300])
+        channel = self.channel()
+        channel.take("0xa")
+        with self.hypr.lock:
+            self.hypr.monitor("eDP-1")["x"] = 2000
+        channel.request("give", address="0xa")
+        self.assertEqual(self.hypr.clients["0xa"]["at"], [2100, 200])
+
+    def test_a_floating_window_of_a_screen_that_is_gone_is_centred(self) -> None:
+        self.hypr.add("0xa", floating=True, at=[3000, 500], size=[300, 300])
+        channel = self.channel()
+        channel.take("0xa")
+        journal = json.loads(self.journal.read_text())
+        journal["windows"]["0xa"]["monitor"] = "DP-9"
+        channel.process.kill()
+        channel.process.wait()
+        self.journal.write_text(json.dumps(journal))
+        subprocess.run([sys.executable, str(WINDOWS), "restore"], env=self.env, check=True, timeout=10)
+        self.assertEqual(self.hypr.clients["0xa"]["at"], [500, 300], "where the fake centres")
+
     def test_a_locked_host_or_streaming_refuses(self) -> None:
         self.hypr.add("0xa")
         channel = self.channel()
@@ -143,8 +286,7 @@ class PlacementTests(WindowsCase):
         self.assertEqual(channel.refused("take", **take), "locked")
         self.assertEqual(channel.refused("thumbnails", width=300), "locked")
         self.hypr.locked = False
-        self.streaming.touch()
-        channel.hello()
+        self.streaming.write_text("diarchy-display.service")  # it starts first; no look has seen it yet
         self.assertEqual(channel.refused("take", **take), "streaming")
         self.assertEqual(self.canvases(), [])
 
@@ -325,6 +467,45 @@ class EndingTests(WindowsCase):
         channel.process.wait(5)
         self.assertIn("KeyError", channel.stderr())
         self.assert_all_home()
+
+    def test_one_refused_window_keeps_no_other_away_when_stderr_is_cut(self) -> None:
+        for address in ("0xa", "0xb", "0xc"):
+            self.hypr.add(address)
+        channel = Channel(self, cut_stderr=True)
+        channel.hello()
+        for address in ("0xa", "0xb", "0xc"):
+            channel.take(address)
+        self.hypr.refusing = ['follow = false, window = "address:0xa"']
+        channel.process.stdin.close()
+        self.wait_for(lambda: all(self.hypr.clients[a]["monitor"] == 0 for a in ("0xb", "0xc")), "the others")
+        self.hypr.refusing = []
+        channel.process.wait(10)
+        self.assertEqual(channel.process.returncode, 0)
+        self.assertEqual(self.canvases(), [])
+        self.assertFalse(self.journal.exists())
+
+    def test_the_end_without_a_screen_waits_for_one(self) -> None:
+        channel = self.taken()
+        self.hypr.unplug()
+        channel.process.stdin.close()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            channel.process.wait(2)
+        self.assertEqual(sorted(json.loads(self.journal.read_text())["windows"]), ["0xa", "0xb"])
+        self.hypr.plug()
+        channel.process.wait(5)
+        self.assert_all_home()
+
+    def test_a_new_channel_ends_the_wait_for_a_screen(self) -> None:
+        old = self.taken()
+        self.hypr.unplug()
+        old.process.stdin.close()
+        time.sleep(0.5)
+        new = self.channel()
+        old.process.wait(5)
+        self.hypr.plug()
+        new.take("0xa")
+        new.end()
+        self.assertEqual({address: self.state(address) for address in self.hypr.clients}, self.before)
 
     def test_restore_after_a_kill(self) -> None:
         channel = self.taken()

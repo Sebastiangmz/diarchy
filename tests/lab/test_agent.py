@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+import engine  # beside this file: the engine's media channel and the window that logs its input
+
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = ROOT / "host/diarchy-windows"
 CANVAS = "DIARCHY-W2"
@@ -508,6 +510,81 @@ class AgentLabTest(unittest.TestCase):
                          ["Diarchy"])
         channel.request("give", address=window.address)
         self.assertEqual(json.loads(screensaver.stdout.readline()), {"inhibitors": []})
+
+    def test_resize_and_give_of_the_window_that_has_the_keyboard(self) -> None:
+        typed, _beside = Window(self, "typed"), Window(self, "beside")
+        channel = Channel(self)
+        channel.hello()
+        channel.take(typed)
+        # As the engine does before input: the focus takes the pointer into the window.
+        lua(f'hl.dispatch(hl.dsp.focus({{ window = "address:{typed.address}" }}))')
+        cursor = hyprctl("cursorpos")
+
+        channel.request("resize", address=typed.address, width=600, height=400, scale=2)
+        self.assertEqual(query("activewindow")["address"], typed.address)
+        self.assertEqual(hyprctl("cursorpos"), cursor)
+
+        channel.request("give", address=typed.address)
+        position, canvas_top = query("cursorpos"), monitor(CANVAS)["y"]
+        self.assertGreater(position["y"], canvas_top + 2000, "the pointer is on a real screen")
+        self.assertFalse(monitor(CANVAS)["focused"])
+
+    def test_without_a_screen_nothing_is_touched_and_the_end_waits_for_one(self) -> None:
+        taken, elsewhere = Window(self, "away"), Window(self, "elsewhere")
+        lua(f'hl.dispatch(hl.dsp.window.move({{ workspace = "2", follow = false, window = "address:{elsewhere.address}" }}))')
+        time.sleep(0.3)
+        screen = query("monitors")[0]["name"]
+        back = f'hl.monitor({{ output = "{screen}", disabled = false, mode = "1920x1080@60", position = "0x0", scale = 1 }})'
+        layout = physical_layout()
+        channel = Channel(self)
+        channel.hello()
+        channel.take(taken)
+
+        self.addCleanup(lua, back)
+        lua(f'hl.monitor({{ output = "{screen}", disabled = true }})')
+        wait_for(lambda: monitor(screen) is None, message="no screen")
+        time.sleep(2)
+        # Omarchy renumbers the workspaces that lost their screen into the canvas's block, and back later.
+        kept = client(elsewhere.address)
+        self.assertFalse(kept["floating"], "not placed as a new window")
+        self.assertNotEqual(kept["workspace"]["id"], monitor(CANVAS)["activeWorkspace"]["id"])
+        self.assertEqual([event for event in channel.events if event["event"] in ("opened", "gone")], [])
+
+        channel.process.stdin.close()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            channel.process.wait(3)
+        lua(back)
+        channel.process.wait(10)
+        self.assertEqual((client(taken.address)["workspace"]["id"], client(elsewhere.address)["workspace"]["id"]), (1, 2))
+        self.assertEqual(physical_layout(), layout)
+
+    def test_a_key_held_by_a_killed_engine_is_released(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            built = Path(directory) / "diarchy-window-engine"
+            subprocess.run([str(ROOT / "host/window-engine/build"), str(built)], check=True, timeout=300)
+            channel = Channel(self)
+            channel.hello()  # which tells Hyprland what to do with the keys of this engine
+            window = engine.Window("held")
+            self.addCleanup(window.close)
+            window.ready()
+            placement = channel.request("take", address=window.address, width=600, height=400, scale=1)["placement"]
+            os.environ["DIARCHY_ENGINE"] = str(built)
+            self.addCleanup(os.environ.pop, "DIARCHY_ENGINE")
+            media = engine.Engine()
+            self.addCleanup(media.close)
+            stream = media.capture(placement)
+            media.wait("V", stream)
+            media.focus(stream, True)
+            media.key(stream, 30, True)
+            wait_for(lambda: len(window.text()) > 3, message="the key to repeat")
+            media.quiet.set()
+            media.process.kill()
+            media.process.wait()
+            time.sleep(0.5)
+            length = len(window.text())
+            time.sleep(1)
+            self.assertEqual(len(window.text()), length, "it still repeats")
+            channel.request("give", address=window.address)
 
     def test_media_becomes_the_engine_on_the_card_of_the_session(self) -> None:
         env = os.environ | {"DIARCHY_AGENT_DIR": str(ROOT / "host"), "DIARCHY_WINDOW_ENGINE": "/usr/bin/env"}

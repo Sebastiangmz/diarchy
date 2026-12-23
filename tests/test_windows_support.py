@@ -1,5 +1,5 @@
-"""A Hyprland for the tests of `diarchy-windows`: its two real sockets, scripted state and the few actions the agent
-uses, in Lua and in the older syntax. And the Mac's end of the control channel."""
+"""A Hyprland for the tests of `diarchy-windows`: its two real sockets and its Wayland socket, scripted state and the
+few actions the agent uses, in Lua and in the older syntax. And the Mac's end of the control channel."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,17 +48,23 @@ class FakeHyprland:
         self.rules: dict[str, tuple] = {}
         self.binds: list[dict] = []
         self.commands: list[str] = []
+        self.requests: list[str] = []  # queries too
+        self.refusing: list[str] = []  # a command that holds one of these is refused
+        self.unlisted: set[str] = set()  # X11 menus and tooltips: no capture sees them
+        self.unplugged: tuple | None = None
         self.journal_at_first_move: dict | None = None
         self.broken: str | None = None  # this query answers nonsense once
         self.lock = threading.RLock()
         self._events: list[socket.socket] = []
-        self._servers = [self._listen(".socket.sock", self._answer), self._listen(".socket2.sock", self._follow)]
+        self._servers = [self._listen(self.directory / ".socket.sock", self._answer),
+                         self._listen(self.directory / ".socket2.sock", self._follow),
+                         self._listen(runtime / "wayland-9", self._wayland)]
 
     # The sockets
 
-    def _listen(self, name: str, serve) -> socket.socket:
+    def _listen(self, path: Path, serve) -> socket.socket:
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(self.directory / name))
+        server.bind(str(path))
         server.listen(16)
 
         def accept() -> None:
@@ -75,9 +82,13 @@ class FakeHyprland:
         with connection:
             command = connection.recv(65536).decode()
             with self.lock:
+                self.requests.append(command)
                 if not command.startswith("j/"):
                     self.commands.append(command)
-                reply = self._reply(command)
+                if any(part in command for part in self.refusing) and not command.startswith("j/"):
+                    reply = "error: refused"
+                else:
+                    reply = self._reply(command)
             try:
                 connection.sendall(reply.encode())
             except OSError:
@@ -86,6 +97,34 @@ class FakeHyprland:
     def _follow(self, connection: socket.socket) -> None:
         with self.lock:
             self._events.append(connection)
+
+    def _wayland(self, connection: socket.socket) -> None:
+        """Enough of the protocol to list the windows that can be captured."""
+        def send(target: int, opcode: int, body: bytes) -> None:
+            connection.sendall(struct.pack("=II", target, (8 + len(body)) << 16 | opcode) + body)
+
+        def string(value: str) -> bytes:
+            data = value.encode() + b"\0"
+            return struct.pack("=I", len(data)) + data + bytes(-len(data) % 4)
+
+        registry = None
+        with connection, connection.makefile("rb") as stream:
+            while header := stream.read(8):
+                target, word = struct.unpack("=II", header)
+                body = stream.read((word >> 16) - 8)
+                if target == 1 and word & 0xFFFF == 1:
+                    registry = struct.unpack("=I", body)[0]
+                    for name, interface in enumerate(("wl_seat", "ext_foreign_toplevel_list_v1"), start=1):
+                        send(registry, 0, struct.pack("=I", name) + string(interface) + struct.pack("=I", 1))
+                elif target == 1:
+                    send(struct.unpack("=I", body)[0], 0, struct.pack("=I", 0))
+                elif target == registry:
+                    listing = struct.unpack("=I", body[-4:])[0]
+                    with self.lock:
+                        listed = [c["stableId"] for a, c in self.clients.items() if a not in self.unlisted]
+                    for number, identifier in enumerate(listed):
+                        send(listing, 0, struct.pack("=I", 0xff000000 + number))
+                        send(0xff000000 + number, 4, string(identifier))
 
     def emit(self, event: str, data: str = "") -> None:
         with self.lock:
@@ -118,6 +157,7 @@ class FakeHyprland:
                       "workspace": {"id": workspace, "name": str(workspace)}, "monitor": monitor["id"],
                       "at": [20, 40], "size": [900, 1000], "floating": False, "fullscreen": 0, "fullscreenClient": 0,
                       "pinned": False, "grouped": [], "tags": [], "pid": number, "mapped": True, "min": [1, 1],
+                      "xwayland": False,
                       "asked": [500, 350], "props": {}}
             client.update(values)
             self.clients[address] = client
@@ -224,6 +264,26 @@ class FakeHyprland:
         for workspace in [number for number, monitor in self.workspaces.items() if monitor == name]:
             del self.workspaces[workspace]
 
+    def unplug(self) -> None:
+        """The panel goes: every workspace moves to the first other output, if there is one."""
+        with self.lock:
+            panel = self.monitor("eDP-1")
+            self.monitors.remove(panel)
+            moved = [number for number, name in self.workspaces.items() if name == "eDP-1"]
+            self.unplugged = (panel, moved)
+            if self.monitors:
+                for number in moved:
+                    self._move_workspace(str(number), self.monitors[0]["name"])
+        self.emit("monitorremoved", "eDP-1")
+
+    def plug(self) -> None:
+        with self.lock:
+            panel, moved = self.unplugged
+            self.monitors.insert(0, panel)
+            for number in moved:
+                self._move_workspace(str(number), "eDP-1")
+        self.emit("monitoradded", "eDP-1")
+
     def reload(self) -> None:
         """Rules and binds of the run are gone: the outputs jump next to the panel."""
         with self.lock:
@@ -249,6 +309,8 @@ class FakeHyprland:
             if self.lua:
                 return "error: Invalid dispatcher"
             return self._legacy(command[9:])
+        elif command.startswith("keyword device[") and not self.lua:
+            return "ok"
         elif command.startswith("keyword ") and not self.lua:
             self._keyword(command[8:])
         else:
@@ -280,6 +342,8 @@ class FakeHyprland:
 
     def _lua(self, code: str) -> str:
         if code == "local probe = true":
+            return "ok"
+        if code.startswith("hl.device("):
             return "ok"
         if code.startswith("hl.monitor("):
             values = fields(code)
@@ -326,6 +390,9 @@ class FakeHyprland:
         elif name == "focus" and "monitor" in values:
             self._focus_monitor(values["monitor"])
             self.active = None
+            screen = self.monitor(values["monitor"])
+            self.cursor = [screen["x"] + screen["width"] // screen["scale"] // 2,
+                           screen["y"] + screen["height"] // screen["scale"] // 2]
         elif name == "focus":
             self.focus(address)
         elif name == "cursor.move":
@@ -395,14 +462,22 @@ def jpeg(width: int, height: int) -> bytes:
 class Channel:
     """The Mac's end of `diarchy-windows control`."""
 
-    def __init__(self, case: WindowsCase, timings: dict[str, float] | None = None, command: str = "control") -> None:
+    def __init__(self, case: WindowsCase, timings: dict[str, float] | None = None, command: str = "control",
+                 cut_stderr: bool = False) -> None:
+        """`cut_stderr`: the connection for stderr is gone, so every write to it fails."""
         patch = "".join(f"control.{name} = {value!r}\n" for name, value in (timings or {}).items())
         program = (f"import runpy, sys\nsys.path.insert(0, {str(ROOT / 'host')!r})\n"
                    f"from diarchy_host.windows import control\n{patch}"
                    f"sys.argv = [{str(WINDOWS)!r}, {command!r}]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
         self.errors = tempfile.TemporaryFile()
+        errors = self.errors
+        if cut_stderr:
+            read, errors = os.pipe()
+            os.close(read)
         self.process = subprocess.Popen([sys.executable, "-c", program], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=self.errors, env=case.env)
+                                        stdout=subprocess.PIPE, stderr=errors, env=case.env)
+        if cut_stderr:
+            os.close(errors)
         self.lines: queue.Queue = queue.Queue()
         self.events: list[dict] = []
         self.number = 0
@@ -515,8 +590,10 @@ class WindowsCase(unittest.TestCase):
         }
         instances = json.dumps([{"instance": SIGNATURE, "wl_socket": "wayland-9", "pid": os.getpid(), "time": 1}])
         self.tool("hyprctl", f"print({instances!r})", "HYPRCTL_BIN")
-        self.tool("systemctl", "import os, sys\nprint('active' if os.path.exists("
-                  f"{str(self.streaming)!r}) else 'inactive')", "SYSTEMCTL_BIN")
+        # Empty: both units of Streaming run. Else only the one it names.
+        self.tool("systemctl", f"import pathlib, sys\nrunning = pathlib.Path({str(self.streaming)!r})\n"
+                  "print('active' if running.exists() and running.read_text() in ('', sys.argv[-1]) "
+                  "else 'inactive')", "SYSTEMCTL_BIN")
         self.tool("systemd-inhibit", "import os, subprocess, sys\n"
                   f"with open({str(self.root / 'inhibits')!r}, 'a') as log:\n"
                   "    log.write(' '.join(sys.argv[1:4]) + '\\n')\n"
