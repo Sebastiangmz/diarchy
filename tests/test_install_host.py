@@ -13,8 +13,9 @@ from tests.test_diarchy_host_support import HOST, AgentCase
 SYSTEM_UTILITIES = ("bash", "env", "install", "mkdir", "mv", "rm", "cp", "cat", "dirname", "find", "python3")
 LAN_MOUSE = "install-lan-mouse.sh"
 CLIPBOARD = "install-clipboard-file-transfer.sh"
+WINDOWS = "install-windows.sh"
 STREAMING = "install.sh"
-STUBS = (LAN_MOUSE, CLIPBOARD, STREAMING)
+STUBS = (LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING)
 FAILING_CLI = "def main(argv):\n    print('definitely not json')\n    return 0\n"
 
 
@@ -119,7 +120,7 @@ class InstallFlowTests(InstallHostCase):
     def test_supported_host_installs_agent_and_runs_sub_installers_in_order(self) -> None:
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS])
         self.assertEqual(result.stdout.splitlines()[-1], "[ok] Diarchy host installed (1.0.0)")
         self.assertEqual(result.stderr, "")
         launcher = self.home / ".local/bin/diarchy-host"
@@ -154,7 +155,7 @@ class InstallFlowTests(InstallHostCase):
         self.allow_streaming()
         result = self.run_install("--with-streaming")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING])
         self.assertEqual(result.stdout.splitlines()[-1], "[ok] Diarchy host installed (1.0.0)")
 
     def test_without_streaming_flag_streaming_actions_are_not_required(self) -> None:
@@ -220,7 +221,7 @@ class GateTests(InstallHostCase):
         result = self.run_install("--with-streaming")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("[warn] lid-policy: sudo mkdir -p /etc/systemd/logind.conf.d", result.stdout)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING])
 
     def test_desktop_without_a_lid_has_no_lid_policy_line(self) -> None:
         shutil.rmtree(self.proc / "acpi/button/lid")
@@ -228,7 +229,7 @@ class GateTests(InstallHostCase):
         result = self.run_install("--with-streaming")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("lid-policy", result.stdout + result.stderr)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING])
 
     def test_recommended_actions_warn_and_do_not_block(self) -> None:
         self.fake_systemctl(active=[UFW])
@@ -236,7 +237,7 @@ class GateTests(InstallHostCase):
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"[warn] firewall-tailscale: {FIREWALL_TAILSCALE_COMMAND}\n", result.stdout)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS])
         self.assertEqual(result.stdout.splitlines()[-1], "[ok] Diarchy host installed (1.0.0)")
 
     def test_broken_probe_is_reported(self) -> None:
@@ -283,7 +284,7 @@ class InstalledStreamingTests(InstallHostCase):
         self.install_streaming_unit()
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING])
 
     def test_a_sunshine_that_diarchy_did_not_install_is_left_alone(self) -> None:
         self.allow_streaming()  # the probe asks for these as soon as any sunshine binary exists
@@ -292,7 +293,7 @@ class InstalledStreamingTests(InstallHostCase):
         sunshine.write_text("#!/bin/sh\n")
         sunshine.chmod(0o755)
         self.assertEqual(self.run_install().returncode, 0)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS])
 
     def test_running_streaming_stops_the_run_before_anything_changes(self) -> None:
         self.allow_streaming()
@@ -355,7 +356,7 @@ class OutcomeTests(InstallHostCase):
         result = self.run_install("--with-streaming")
         self.assertEqual(result.returncode, 1)
         self.assertIn("[fail] install-host.sh: install.sh failed", result.stderr)
-        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, STREAMING])
+        self.assertEqual(self.stub_runs(), [LAN_MOUSE, CLIPBOARD, WINDOWS, STREAMING])
 
     def test_rerun_is_idempotent_and_replaces_agent_files(self) -> None:
         self.assertEqual(self.run_install().returncode, 0)
