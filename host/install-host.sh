@@ -87,7 +87,8 @@ install_agent() {
   find "$staged" -name __pycache__ -type d -prune -exec rm -rf {} +
   # macOS tar/cp can carry AppleDouble metadata files (`._*`); they are never part of the agent.
   find "$staged" -name '._*' -exec rm -rf {} +
-  cp "$SCRIPT_DIR/VERSION" "$staged/VERSION"
+  # Complete only after every installer below finished: until then the app keeps offering the install.
+  printf '%s+incomplete\n' "$(<"$SCRIPT_DIR/VERSION")" >"$staged/VERSION"
 
   if [[ -e $AGENT_DIR ]]; then
     mv "$AGENT_DIR" "$previous"
@@ -149,6 +150,14 @@ migrate_pre_rename() {
   fi
 }
 
+# Sunshine is running or about to: the streaming units cannot be replaced under it.
+streaming_running() {
+  local state
+  state=$("${SYSTEMCTL_BIN:-systemctl}" --user show -p ActiveState --value diarchy-sunshine.service 2>/dev/null) ||
+    return 1
+  [[ $state == active || $state == activating || $state == reloading || $state == deactivating ]]
+}
+
 with_streaming=0
 while (( $# )); do
   case $1 in
@@ -162,6 +171,13 @@ command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 [[ -d $SCRIPT_DIR/diarchy_host ]] || fail "diarchy_host/ is missing next to install-host.sh"
 [[ -f $SCRIPT_DIR/diarchy-host ]] || fail "diarchy-host is missing next to install-host.sh"
 [[ -f $SCRIPT_DIR/VERSION ]] || fail "VERSION is missing next to install-host.sh"
+
+# An upgrade brings the Streaming that Diarchy installed along: an old Sunshine or diarchy-display under a new agent
+# silently ignores what the app asks for.
+[[ ! -e $HOME/.config/systemd/user/diarchy-sunshine.service ]] || with_streaming=1
+if (( with_streaming )) && streaming_running; then
+  fail "Streaming is running and this install updates it. Stop Streaming (Diarchy app, or: diarchy-host stream stop), then install on the host again"
+fi
 
 install_agent
 
@@ -181,6 +197,7 @@ fi
 for installer in "${installers[@]}"; do
   bash "$SCRIPT_DIR/$installer" || FAIL_STATUS=1 fail "$installer failed. Run it by hand to see the full output: bash $SCRIPT_DIR/$installer"
 done
+cp "$SCRIPT_DIR/VERSION" "$AGENT_DIR/VERSION"
 
 version=
 if [[ -f $SCRIPT_DIR/../VERSION ]]; then

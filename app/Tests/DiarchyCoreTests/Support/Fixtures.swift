@@ -62,7 +62,9 @@ enum Fixtures {
 
     // MARK: stream
 
-    static let streamStart = #"{"schema":1,"ok":true,"command":"stream start","service_active":true}"#
+    static let streamStart =
+        #"{"schema":1,"ok":true,"command":"stream start","service_active":true,"encoder":"vaapi","#
+        + #""codecs":["h264","hevc","av1"],"output":"DIARCHY"}"#
     static let streamStop = #"{"schema":1,"ok":true,"command":"stream stop","service_active":false}"#
     static let streamPair = #"{"schema":1,"ok":true,"command":"stream pair","paired":true}"#
 

@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_diarchy_host_support import AgentCase, HOST, LAUNCHER
+from tests.test_diarchy_host_support import AgentCase, HOST, LAUNCHER, VERSION
 
 sys.path.insert(0, str(HOST))
 from diarchy_host import cli, common  # noqa: E402
@@ -23,14 +23,14 @@ class EnvelopeTests(AgentCase):
     def test_version_success_envelope(self) -> None:
         result, body = self.agent("version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(body, {"schema": 1, "ok": True, "command": "version", "agent_version": "0.1.0-beta.1"})
+        self.assertEqual(body, {"schema": 1, "ok": True, "command": "version", "agent_version": VERSION})
         self.assertTrue(result.stdout.endswith("\n"))
 
     def test_launcher_runs_directly_through_its_shebang(self) -> None:
         env = self.env | {"PATH": os.pathsep.join([str(self.tools), os.path.dirname(sys.executable)])}
         result = subprocess.run([str(LAUNCHER), "version"], env=env, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('"agent_version":"0.1.0-beta.1"', result.stdout)
+        self.assertIn(f'"agent_version":"{VERSION}"', result.stdout)
 
     def test_missing_command_is_usage_error_exit_64(self) -> None:
         result, body = self.agent()
@@ -46,7 +46,8 @@ class EnvelopeTests(AgentCase):
                 result, body = self.agent(*argv)
                 self.assertEqual(result.returncode, 64)
                 self.assertEqual(body["error"]["code"], "usage")
-                self.assertIn("usage: diarchy-host {version|probe|report|kvm|stream} ...", body["error"]["message"])
+                self.assertIn("usage: diarchy-host {version|probe|report|addresses|metrics|kvm|stream} ...",
+                              body["error"]["message"])
 
     def test_command_field_follows_first_non_option_token(self) -> None:
         _, body = self.agent("bogus")

@@ -28,3 +28,28 @@
   evidence: M
   report: ""
   tested: "2026-10"
+- id: cyborg15-macbook-air-m5-2026-12
+  host:
+    model: "MSI Cyborg 15"
+    arch: x86_64
+    gpu_class: hybrid-intel-nvidia
+    gpus: "Intel iGPU + NVIDIA dGPU"
+    os: Omarchy
+  mac:
+    model: "MacBook Air, M5"
+    macos: "27.3"
+  versions:
+    app: "0.2.0-beta.1"
+    moonlight: "6.2.0"
+    lan_mouse: "0.11.0"
+    sunshine: "2026.914.233613"
+  results:
+    kvm: ok
+    clipboard_files: ok
+    streaming: ok
+    headless: ok
+    lid_closed: untested
+    tailscale: ok
+  evidence: M
+  report: ""
+  tested: "2026-12"

@@ -5,10 +5,13 @@ HYPRCTL_BIN=${HYPRCTL_BIN:-hyprctl}
 JQ_BIN=${JQ_BIN:-jq}
 SOCAT_BIN=${SOCAT_BIN:-socat}
 SYSTEMCTL_BIN=${SYSTEMCTL_BIN:-systemctl}
+JOURNALCTL_BIN=${JOURNALCTL_BIN:-journalctl}
 PHYSICAL_OUTPUT=${PHYSICAL_OUTPUT:-}
 DISPLAY_ENV_FILE=${DIARCHY_DISPLAY_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/diarchy/display.env}
 HEADLESS_OUTPUT=${HEADLESS_OUTPUT:-DIARCHY}
-HEADLESS_MODE=${HEADLESS_MODE:-1920x1080@75}
+# Variables win over $DISPLAY_ENV_FILE; see load_configuration.
+ENV_HEADLESS_MODE=${HEADLESS_MODE:-}
+ENV_HEADLESS_SCALE=${HEADLESS_SCALE:-}
 
 no_session() {
   printf 'diarchy-display: no Hyprland session is running for this user\n' >&2
@@ -75,28 +78,37 @@ hypr_send() {
   exit 1
 }
 
-# CONFIGURED_OUTPUT: $PHYSICAL_OUTPUT, else the name saved in $DISPLAY_ENV_FILE (PHYSICAL_OUTPUT=NAME).
-# It is `auto`, a name, or empty. The selection runs again on every pass.
+# The wanted display, from the variables or $DISPLAY_ENV_FILE; read again on every pass.
+# CONFIGURED_OUTPUT is `auto`, `virtual` (the headless output although a physical monitor is enabled), a name, or empty.
 CONFIGURED_OUTPUT=
-load_configured_output() {
-  local line
-  CONFIGURED_OUTPUT=$PHYSICAL_OUTPUT
-  if [[ -z $CONFIGURED_OUTPUT && -r $DISPLAY_ENV_FILE ]]; then
+HEADLESS_MODE=
+HEADLESS_SCALE=
+load_configuration() {
+  local line output='' mode='' scale=''
+  if [[ -r $DISPLAY_ENV_FILE ]]; then
     while IFS= read -r line; do
       if [[ $line =~ ^PHYSICAL_OUTPUT=([A-Za-z0-9._-]{1,64})$ ]]; then
-        CONFIGURED_OUTPUT=${BASH_REMATCH[1]}
+        output=${BASH_REMATCH[1]}
+      elif [[ $line =~ ^HEADLESS_MODE=([0-9]{3,4}x[0-9]{3,4}@[0-9]{2,3})$ ]]; then
+        mode=${BASH_REMATCH[1]}
+      elif [[ $line =~ ^HEADLESS_SCALE=(1|1\.25|1\.5|1\.6|2)$ ]]; then
+        scale=${BASH_REMATCH[1]}
       fi
     done <"$DISPLAY_ENV_FILE"
   fi
+  CONFIGURED_OUTPUT=${PHYSICAL_OUTPUT:-$output}
+  HEADLESS_MODE=${ENV_HEADLESS_MODE:-${mode:-1920x1080@75}}
+  HEADLESS_SCALE=${ENV_HEADLESS_SCALE:-${scale:-1}}
 }
 
 # Print the physical output to capture, or nothing when no physical monitor is enabled.
 # A configured name wins when it is enabled. Else: enabled internal panel, focused monitor, first monitor.
+# FALLBACK is the output Hyprland makes up while it has no monitor.
 select_physical() {
   local monitors=$1
   printf '%s\n' "$monitors" |
     "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" --arg want "$CONFIGURED_OUTPUT" '
-      [.[] | select(.name != $headless and ((.disabled // false) | not))] as $enabled
+      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not))] as $enabled
       | ($enabled | map(select(.name | test("^(eDP|LVDS|DSI)-")))) as $internal
       | ($enabled | map(select(.name == $want))[0].name) as $named
       | (if $want == "auto" then null else $named end)
@@ -118,7 +130,43 @@ output_exists() {
       'any(.[]; .name == $output)' >/dev/null
 }
 
-headless_mode_is_correct() {
+# The enabled monitors in layout coordinates, for the jq programs below.
+JQ_AREAS='
+  def areas:
+    [.[] | select(.name != "FALLBACK" and ((.disabled // false) | not))
+     | (.scale // 1) as $factor
+     | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
+     | {name, left: (.x // 0), top: (.y // 0)}
+     | . + {right: (.left + ($w // 0) / $factor), bottom: (.top + ($h // 0) / $factor)}];'
+
+# On top of no physical monitor, in a layout that starts at 0,0. Sunshine counts on that start: with the headless
+# output at a negative position, or with nothing at 0, the pointer of the client sticks to an edge.
+headless_is_placed() {
+  printf '%s\n' "$1" |
+    "$JQ_BIN" -e --arg output "$HEADLESS_OUTPUT" "$JQ_AREAS"'
+      areas as $all
+      | ($all | map(select(.name == $output))[0]) as $a
+      | ($a != null and $a.left >= 0 and $a.top >= 0
+         and ($all | map(.left) | min) <= 0 and ($all | map(.top) | min) <= 0
+         and all($all[] | select(.name != $output);
+                 .right <= $a.left or $a.right <= .left or .bottom <= $a.top or $a.bottom <= .top))' >/dev/null
+}
+
+# At 0,0, where Hyprland moves an `auto` monitor to the right of it. A monitor with a fixed position there stays, and
+# the headless output goes right of all monitors.
+place_headless() {
+  local monitors x
+  send_headless_monitor_rule 0
+  monitors=$(monitors_json)
+  headless_is_placed "$monitors" && return 0
+  x=$(printf '%s\n' "$monitors" |
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" "$JQ_AREAS"'
+      [0, (areas[] | select(.name != $output) | .right)] | max | ceil')
+  send_headless_monitor_rule "$x"
+}
+
+# The wanted mode and scale, well placed. Such an output is not touched: moving it moves `auto` monitors too.
+headless_is_correct() {
   local monitors=$1
   [[ $HEADLESS_MODE =~ ^([0-9]+)x([0-9]+)@([0-9]+([.][0-9]+)?)$ ]] ||
     return 1
@@ -132,86 +180,128 @@ headless_mode_is_correct() {
       --argjson width "$width" \
       --argjson height "$height" \
       --argjson refresh "$refresh" \
-      'any(.[];
-        .name == $output
+      --argjson scale "$HEADLESS_SCALE" '
+      any(.[]; .name == $output
         and ((.disabled // false) | not)
         and .width == $width
         and .height == $height
         and .refreshRate == $refresh
-        and .x == 0
-        and .y == 0
-        and .scale == 1
-      )' >/dev/null
+        and .scale == $scale)' >/dev/null &&
+    headless_is_placed "$monitors"
 }
 
-# All workspaces (id >= 1) on monitor $1 move to monitor $2. Special workspaces are moved by Hyprland itself.
-move_workspaces() {
-  local from=$1 to=$2 workspaces workspace workspace_ids
-  workspaces=$("$HYPRCTL_BIN" -j workspaces)
-  workspace_ids=$(
-    printf '%s\n' "$workspaces" |
-      "$JQ_BIN" -r --arg output "$from" \
-        '.[] | select(.monitor == $output and .id >= 1) | .id'
-  )
-  while IFS= read -r workspace; do
-    [[ -n $workspace ]] || continue
-    hypr_send "move workspace $workspace to $to" \
-      dispatch "hl.dsp.workspace.move({ workspace = \"$workspace\", monitor = \"$to\" })" \
-      dispatch moveworkspacetomonitor "$workspace" "$to"
-  done <<<"$workspace_ids"
+move_workspace() {
+  hypr_send "move workspace $1 to $2" \
+    dispatch "hl.dsp.workspace.move({ workspace = \"$1\", monitor = \"$2\" })" \
+    dispatch moveworkspacetomonitor "$1" "$2"
 }
 
-# Every workspace not on the headless output moves to it. Then the busiest first workspace gets the focus.
-move_physical_workspaces_to_headless() {
-  local workspaces preferred workspace workspace_ids
+focus_workspace() {
+  hypr_send "focus workspace $1" \
+    dispatch "hl.dsp.focus({ workspace = \"$1\" })" \
+    dispatch workspace "$1"
+}
+
+focus_monitor() {
+  hypr_send "focus monitor $1" \
+    dispatch "hl.dsp.focus({ monitor = \"$1\" })" \
+    dispatch focusmonitor "$1"
+}
+
+# All workspaces (id >= 1) on the headless output move to monitor $2 of the monitors $1. Then the one that was shown
+# there, else the first with windows, gets the focus (the shown one also when empty, if none has windows), unless the
+# user is working on a physical monitor (a workspace with windows is in focus there). Special workspaces are moved by
+# Hyprland itself.
+release_workspaces() {
+  local monitors=$1 to=$2 workspaces selection moved shown focused workspace
   workspaces=$("$HYPRCTL_BIN" -j workspaces)
-  preferred=$(
-    printf '%s\n' "$workspaces" |
-      "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" \
-        '(
-          [.[] | select(.monitor != $output and .id >= 1 and (.windows // 0) > 0) | .id]
-          + [.[] | select(.monitor != $output and .id >= 1) | .id]
-        ) | first // empty'
-  )
-  workspace_ids=$(
-    printf '%s\n' "$workspaces" |
-      "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" \
-        '.[] | select(.monitor != $output and .id >= 1) | .id'
-  )
-  while IFS= read -r workspace; do
-    [[ -n $workspace ]] || continue
-    hypr_send "move workspace $workspace to $HEADLESS_OUTPUT" \
-      dispatch "hl.dsp.workspace.move({ workspace = \"$workspace\", monitor = \"$HEADLESS_OUTPUT\" })" \
-      dispatch moveworkspacetomonitor "$workspace" "$HEADLESS_OUTPUT"
-  done <<<"$workspace_ids"
-  if [[ -n $preferred ]]; then
-    hypr_send "focus workspace $preferred" \
-      dispatch "hl.dsp.focus({ workspace = \"$preferred\" })" \
-      dispatch workspace "$preferred"
-  fi
+  selection=$(printf '%s\n' "$workspaces" |
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" '
+      ($monitors | map(select(.name == $output))[0].activeWorkspace.id) as $virtual
+      | ($monitors | map(select(.focused // false))[0]) as $focused
+      | [.[] | select(.monitor == $output and .id >= 1)] as $moved
+      | [$moved[] | select((.windows // 0) > 0) | .id] as $busy
+      | (if $focused != null and $focused.name != $output and $focused.name != "FALLBACK"
+            and any(.[]; .id == $focused.activeWorkspace.id and .monitor == $focused.name and (.windows // 0) > 0)
+         then ""
+         else first($virtual | select(IN($busy[]))) // $busy[0]
+           // first($moved[] | select(.id == $virtual) | .id) // ""
+         end) as $shown
+      | "\([$moved[].id] | join(" ")):\($shown):\($focused.name // "")"')
+  IFS=: read -r moved shown focused <<<"$selection"
+  for workspace in $moved; do
+    move_workspace "$workspace" "$to"
+  done
+  [[ -n $shown ]] || return 0
+  [[ $focused == "$to" ]] || focus_monitor "$to"
+  focus_workspace "$shown"
+}
+
+# Every workspace moves to the headless output. When the output was there before ($2 = 1), the empty workspace that
+# Hyprland gave a physical monitor stays where it is. With $3 = 1 (a new output, or a client that just connected) a
+# focus that is not on the headless output goes there: to the workspace the user had in focus, else one with windows.
+# The pointer may have put the focus there already: an empty workspace in it gives way to one with windows, first one
+# a physical monitor showed. Otherwise the focus stays where the user put it.
+capture_workspaces() {
+  local monitors=$1 existed=$2 take=$3 workspaces selection moved shown switch workspace
+  workspaces=$("$HYPRCTL_BIN" -j workspaces)
+  selection=$(printf '%s\n' "$workspaces" |
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" --argjson monitors "$monitors" --argjson existed "$existed" \
+      --argjson take "$take" '
+      [$monitors[] | select(.name != $output and ((.disabled // false) | not)) | .activeWorkspace.id] as $visible
+      | ($monitors | map(select(.name == $output))[0].activeWorkspace.id) as $virtual
+      | ($monitors | map(select(.focused // false))[0]) as $focused
+      | [.[] | select(.monitor != $output and .id >= 1)
+         | .id as $id
+         | select($existed == 0 or (.windows // 0) > 0 or ($visible | index($id) | not))] as $moved
+      | [(.[] | select(.monitor == $output and .id >= 1)), $moved[] | select((.windows // 0) > 0) | .id] as $busy
+      | ($take == 1 and $focused.name != $output) as $switch
+      | (if $take != 1 then null
+         elif $switch | not then
+           if any($busy[]; . == $virtual) then null else first($visible[] | select(IN($busy[]))) // $busy[0] end
+         elif $existed == 0 and any($moved[]; .id == $focused.activeWorkspace.id) then $focused.activeWorkspace.id
+         else first(($focused.activeWorkspace.id, $virtual) | select(IN($busy[]))) // $busy[0] // $moved[0].id
+         end) as $shown
+      | "\([$moved[].id] | join(" ")):\($shown // ""):\(if $switch then 1 else 0 end)"')
+  IFS=: read -r moved shown switch <<<"$selection"
+  for workspace in $moved; do
+    move_workspace "$workspace" "$HEADLESS_OUTPUT"
+  done
+  (( ! switch )) || focus_monitor "$HEADLESS_OUTPUT"
+  [[ -z $shown ]] || focus_workspace "$shown"
 }
 
 send_headless_monitor_rule() {
+  local x=$1
   hypr_send "monitor rule for $HEADLESS_OUTPUT" \
-    eval "hl.monitor({ output = \"$HEADLESS_OUTPUT\", mode = \"$HEADLESS_MODE\", position = \"0x0\", scale = 1 })" \
-    keyword monitor "$HEADLESS_OUTPUT,$HEADLESS_MODE,0x0,1"
+    eval "hl.monitor({ output = \"$HEADLESS_OUTPUT\", mode = \"$HEADLESS_MODE\", position = \"${x}x0\", scale = $HEADLESS_SCALE })" \
+    keyword monitor "$HEADLESS_OUTPUT,$HEADLESS_MODE,${x}x0,$HEADLESS_SCALE"
 }
 
+# `hyprctl output create|remove`. The display service and Sunshine's start can run this at the same time: a refusal
+# is no error when the output is already as wanted.
 hypr_output() {
-  local reply
+  local action=$1 reply monitors wanted=1
   reply=$("$HYPRCTL_BIN" output "$@" 2>&1) || true
-  if [[ $(trim "$reply") != ok ]]; then
-    printf 'diarchy-display: hyprctl output %s failed: %s\n' "$*" "$reply" >&2
-    exit 1
+  [[ $(trim "$reply") != ok ]] || return 0
+  [[ $action == create ]] || wanted=0
+  monitors=$(monitors_json)
+  if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
+    (( ! wanted )) || return 0
+  else
+    (( wanted )) || return 0
   fi
+  printf 'diarchy-display: hyprctl output %s failed: %s\n' "$*" "$reply" >&2
+  exit 1
 }
 
 select_output() {
   local monitors selected
+  load_configuration
   monitors=$(monitors_json)
   "$JQ_BIN" -e 'type == "array"' <<<"$monitors" >/dev/null
   selected=$(select_physical "$monitors")
-  if [[ -n $selected ]]; then
+  if [[ $CONFIGURED_OUTPUT != virtual && -n $selected ]]; then
     printf '%s\n' "$selected"
     return 0
   fi
@@ -223,14 +313,17 @@ select_output() {
   return 0
 }
 
+# `reconcile take` is for a client that just connected: the focus goes to what it sees.
 reconcile() {
-  local monitors selected
+  local monitors selected existed=0 take=0
+  [[ ${1:-} != take ]] || take=1
+  load_configuration
   monitors=$(monitors_json)
   "$JQ_BIN" -e 'type == "array"' <<<"$monitors" >/dev/null
   selected=$(select_physical "$monitors")
-  if [[ -n $selected ]]; then
+  if [[ $CONFIGURED_OUTPUT != virtual && -n $selected ]]; then
     if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
-      move_workspaces "$HEADLESS_OUTPUT" "$selected"
+      release_workspaces "$monitors" "$selected"
       hypr_output remove "$HEADLESS_OUTPUT"
     fi
     RECONCILED_OUTPUT=$selected
@@ -239,35 +332,54 @@ reconcile() {
   fi
 
   if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
-    if ! headless_mode_is_correct "$monitors"; then
-      send_headless_monitor_rule
-    fi
+    existed=1
+    headless_is_correct "$monitors" || place_headless
   else
+    take=1
     hypr_output create headless "$HEADLESS_OUTPUT"
-    send_headless_monitor_rule
+    place_headless
   fi
-  move_physical_workspaces_to_headless
+  capture_workspaces "$monitors" "$existed" "$take"
   RECONCILED_OUTPUT=$HEADLESS_OUTPUT
   printf '%s\n' "$RECONCILED_OUTPUT"
 }
 
 # Give the workspaces back to a physical monitor and remove the headless output. Never creates it.
+# Without a physical monitor (panel off) the output goes too: Hyprland keeps the workspaces of its last monitor and
+# gives them to the next one that appears.
 restore() {
   local monitors selected
+  load_configuration
   monitors=$(monitors_json)
   "$JQ_BIN" -e 'type == "array"' <<<"$monitors" >/dev/null
   selected=$(select_physical "$monitors")
-  if [[ -z $selected ]]; then
-    RECONCILED_OUTPUT=$HEADLESS_OUTPUT
-    printf '%s\n' "$RECONCILED_OUTPUT"
-    return 0
-  fi
   if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
-    move_workspaces "$HEADLESS_OUTPUT" "$selected"
+    [[ -z $selected ]] || release_workspaces "$monitors" "$selected"
     hypr_output remove "$HEADLESS_OUTPUT"
   fi
-  RECONCILED_OUTPUT=$selected
+  RECONCILED_OUTPUT=${selected:-$HEADLESS_OUTPUT}
   printf '%s\n' "$RECONCILED_OUTPUT"
+}
+
+# The streaming client is gone: show the workspaces on the laptop again. The headless output stays, so Sunshine can
+# capture it when the client comes back.
+release_while_away() {
+  local monitors selected
+  monitors=$(monitors_json)
+  selected=$(select_physical "$monitors")
+  if [[ -n $selected ]] && output_exists "$HEADLESS_OUTPUT" "$monitors"; then
+    release_workspaces "$monitors" "$selected"
+  fi
+}
+
+# The monitor name of a `monitoradded>>NAME` or `monitoraddedv2>>ID,NAME,DESCRIPTION` event.
+event_monitor() {
+  local data=${1#*>>}
+  if [[ $1 == monitor*v2\>\>* ]]; then
+    data=${data#*,}
+    data=${data%%,*}
+  fi
+  printf '%s' "$data"
 }
 
 event_socket() {
@@ -281,24 +393,60 @@ event_socket() {
     "$runtime_dir" "$HYPRLAND_INSTANCE_SIGNATURE"
 }
 
+# Sunshine's journal into the event pipe after $1 seconds. It reports its own end, so the watcher starts it again.
+JOURNAL_PID=
+follow_journal() {
+  (
+    child=
+    trap '[[ -z $child ]] || kill "$child" 2>/dev/null; exit 0' TERM
+    sleep "$1" &
+    child=$!
+    wait "$child"
+    "$JOURNALCTL_BIN" --user -u diarchy-sunshine.service -f -n 0 -o cat &
+    child=$!
+    wait "$child" || true
+    printf 'diarchy-journal-exit\n'
+  ) >&3 &
+  JOURNAL_PID=$!
+}
+
+EVENT_DIR=
+stop_watching() {
+  [[ -z $JOURNAL_PID ]] || kill "$JOURNAL_PID" 2>/dev/null || true
+  [[ -z $EVENT_DIR ]] || rm -rf "$EVENT_DIR"
+}
+
+# Hyprland events, and in virtual mode Sunshine's journal, through one pipe. Sunshine runs no command when a client
+# disconnects, so its log lines are what tell whether anybody sees the headless output.
 watch_events() {
-  local event event_dir event_pid event_pipe previous selected socket socat_status
+  local client_away=0 event event_pipe previous selected socket socat_status
   reconcile >/dev/null
   previous=$RECONCILED_OUTPUT
 
+  EVENT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/diarchy-events.XXXXXX")
+  trap stop_watching EXIT
+  event_pipe=$EVENT_DIR/events
+  mkfifo "$event_pipe"
+  exec 3<>"$event_pipe"
+  [[ $CONFIGURED_OUTPUT != virtual ]] || follow_journal 0
+
   while true; do
     socket=$(event_socket)
-    event_dir=$(mktemp -d "${TMPDIR:-/tmp}/diarchy-events.XXXXXX")
-    event_pipe=$event_dir/events
-    mkfifo "$event_pipe"
-    trap 'rm -rf "${event_dir:-}"' EXIT
-    "$SOCAT_BIN" -u "UNIX-CONNECT:$socket" - >"$event_pipe" &
-    event_pid=$!
-    exec 3<"$event_pipe"
+    (
+      status=0
+      "$SOCAT_BIN" -u "UNIX-CONNECT:$socket" - || status=$?
+      printf 'diarchy-socat-exit %s\n' "$status"
+    ) >&3 &
 
     while IFS= read -r event <&3; do
       case "$event" in
+        'diarchy-socat-exit '*)
+          socat_status=${event##* }
+          break
+          ;;
+        diarchy-journal-exit) follow_journal 1 ;;
         monitoradded*|monitorremoved*)
+          [[ $(event_monitor "$event") != "$HEADLESS_OUTPUT" ]] || continue
           reconcile >/dev/null
           selected=$RECONCILED_OUTPUT
           if [[ $selected != "$previous" ]]; then
@@ -306,16 +454,25 @@ watch_events() {
             "$SYSTEMCTL_BIN" --user try-restart \
               diarchy-sunshine.service >/dev/null
           fi
+          (( ! client_away )) || release_while_away
+          ;;
+        \[*'CLIENT CONNECTED'*)
+          client_away=0
+          reconcile take >/dev/null
+          ;;
+        \[*'CLIENT DISCONNECTED'*|\[*': Ping Timeout'*|'diarchy-sunshine.service: Main process exited'*)
+          client_away=1
+          release_while_away
+          ;;
+        \[*'Sunshine version: '*)
+          # A restart after a crash captured the workspaces again, and nobody is connected to the new process.
+          (( ! client_away )) || release_while_away
           ;;
       esac
     done
-    exec 3<&-
 
-    socat_status=0
-    wait "$event_pid" || socat_status=$?
-    rm -rf "$event_dir"
-    trap - EXIT
     if (( socat_status != 0 )); then
+      stop_watching
       return "$socat_status"
     fi
     sleep 1
@@ -323,10 +480,10 @@ watch_events() {
 }
 
 case "${1:-}" in
-  reconcile) ensure_hyprland_environment; load_configured_output; reconcile ;;
-  restore) ensure_hyprland_environment; load_configured_output; restore ;;
-  status) ensure_hyprland_environment; load_configured_output; select_output ;;
-  watch) ensure_hyprland_environment; load_configured_output; watch_events ;;
+  reconcile) ensure_hyprland_environment; reconcile ;;
+  restore) ensure_hyprland_environment; restore ;;
+  status) ensure_hyprland_environment; select_output ;;
+  watch) ensure_hyprland_environment; watch_events ;;
   *)
     printf 'usage: %s reconcile|restore|watch|status\n' "$0" >&2
     exit 64

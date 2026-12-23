@@ -125,7 +125,7 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         )
         codesign.write_text("#!/usr/bin/env bash\nexit 0\n")
         xattr.write_text("#!/usr/bin/env bash\nexit 0\n")
-        open_bin.write_text("#!/usr/bin/env bash\nexit 0\n")
+        open_bin.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >\"$0.argv\"\n")
         for executable in (curl, shasum, ditto, codesign, xattr, open_bin):
             executable.chmod(0o755)
 
@@ -211,6 +211,11 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         applications = home / "Applications"
         self.assertTrue((applications / "Lan Mouse.app" / "Contents" / "MacOS" / "lan-mouse").exists())
         self.assertEqual([path.name for path in applications.glob(".Lan Mouse.app.*")], [])
+        # An upgrade starts Lan Mouse without its window.
+        self.assertEqual(
+            (home.parent / "tools" / "open.argv").read_text().splitlines(),
+            ["-gj", str(applications / "Lan Mouse.app"), "--args", "daemon"],
+        )
 
     def test_sec33_unset_tmpdir_uses_user_cache_not_tmp(self) -> None:
         home, environment = self.make_environment()
@@ -248,6 +253,7 @@ class LanMouseClientInstallerTests(unittest.TestCase):
         self.assertIn(NOT_CONFIGURED, result.stdout)
 
         app = home / "Applications" / "Lan Mouse.app"
+        self.assertEqual((home.parent / "tools" / "open.argv").read_text().splitlines(), ["-gj", str(app)])
         self.assertTrue((app / "Contents" / "MacOS" / "lan-mouse").is_file())
         self.assertFalse((home / "Applications" / "Diarchy KVM.app").exists())
         for command in INSTALLED_COMMANDS:
@@ -353,10 +359,6 @@ class LanMouseToggleTests(unittest.TestCase):
             "rm -f \"$FAKE_KVM_STATE\"\n"
         )
         sleep.write_text("#!/usr/bin/env bash\nexit 0\n")
-        bridge = home / ".local" / "bin" / "diarchy-clipboard-bridge"
-        bridge.parent.mkdir(parents=True)
-        bridge.write_text("#!/usr/bin/env bash\nexit 0\n")
-        bridge.chmod(0o755)
         for tool in (pgrep, pkill, open_bin, sleep):
             tool.chmod(0o755)
         return state, os.environ | {
@@ -393,28 +395,9 @@ class LanMouseToggleTests(unittest.TestCase):
         self.assertFalse(state.exists())
 
         state, enabled = self.run_toggle("status", enabled=True)
-        self.assertEqual(enabled.returncode, 1)
-        self.assertIn("degraded", enabled.stdout)
+        self.assertEqual(enabled.returncode, 0)
+        self.assertIn("enabled", enabled.stdout)
         self.assertTrue(state.exists())
-
-    def test_missing_portals_prevent_enable_but_disable_remains_deterministic(self) -> None:
-        state, turned_on = self.run_toggle("on")
-        self.assertEqual(turned_on.returncode, 1)
-        self.assertIn("file portals are not installed", turned_on.stderr)
-        self.assertFalse(state.exists())
-
-        state, turned_off = self.run_toggle("off", enabled=True)
-        self.assertEqual(turned_off.returncode, 0, turned_off.stderr)
-        self.assertFalse(state.exists())
-
-        state, toggled_on = self.run_toggle("toggle")
-        self.assertEqual(toggled_on.returncode, 1)
-        self.assertIn("file portals are not installed", toggled_on.stderr)
-        self.assertFalse(state.exists())
-
-        state, toggled_off = self.run_toggle("toggle", enabled=True)
-        self.assertEqual(toggled_off.returncode, 0, toggled_off.stderr)
-        self.assertFalse(state.exists())
 
     def test_toggle_applescript_is_gone(self) -> None:
         self.assertFalse((CLIENT / "Diarchy KVM.applescript").exists())
@@ -675,6 +658,15 @@ class LanMouseClientDoctorTests(unittest.TestCase):
 
     def test_doctor_prefers_lan_route_when_both_peers_are_connected(self) -> None:
         _, environment = self.make_environment(peer=self.LAN)
+        result = self.run_doctor(environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("active-route=lan", result.stdout)
+
+    def test_doctor_expects_learned_lan_addresses_and_routes_them_as_lan(self) -> None:
+        learned = "198.51.100.20"
+        ips = f'"{self.LAN}", "{learned}", "{self.TAILSCALE}"'
+        root, environment = self.make_environment(toml=render_lan_mouse_toml("left", ips), peer=learned)
+        (root / "lan-hosts").write_text(f"{learned}\n")
         result = self.run_doctor(environment)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("active-route=lan", result.stdout)

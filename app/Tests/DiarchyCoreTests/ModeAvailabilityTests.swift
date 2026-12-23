@@ -50,7 +50,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:], messages: [StepID
         #expect(result.reason == "Complete the setup (Host Agent): Waiting")
     }
 
-    @Test(arguments: [Mode.kvm(degraded: false), .kvm(degraded: true), .streaming])
+    @Test(arguments: [Mode.kvm, .streaming])
     func aRunningModeStaysSelectableEvenWithAnIncompleteChecklistOrNoConfig(mode: Mode) {
         let broken = checklist([.ssh: .failed], messages: [.ssh: "down"])
         for (config, list) in [(config, broken), (config, nil), (nil, nil)] as [(DiarchyConfig?, ChecklistResult?)] {
@@ -67,7 +67,7 @@ private func checklist(_ overrides: [StepID: StepState] = [:], messages: [StepID
                 .enabled)
     }
 
-    @Test(arguments: [Mode.kvm(degraded: false), .kvm(degraded: true), .streaming])
+    @Test(arguments: [Mode.kvm, .streaming])
     func offStaysSelectableWhileAModeRunsWhateverTheChecklistSays(mode: Mode) {
         let broken = checklist([.ssh: .failed])
         for (config, list) in [(config, broken), (config, nil), (nil, nil)] as [(DiarchyConfig?, ChecklistResult?)] {
@@ -87,36 +87,26 @@ private func checklist(_ overrides: [StepID: StepState] = [:], messages: [StepID
 
     @Test func switchingBetweenRunningModesStillNeedsAHealthyChecklist() {
         let broken = checklist([.ssh: .failed])
-        #expect(!ModeAvailability.isSelectable(.streaming, config: config, checklist: broken, mode: .kvm(degraded: false)))
+        #expect(!ModeAvailability.isSelectable(.streaming, config: config, checklist: broken, mode: .kvm))
         #expect(!ModeAvailability.isSelectable(.kvm, config: config, checklist: nil, mode: .streaming))
         // The mode that already runs is the current choice, not a switch.
         #expect(ModeAvailability.isSelectable(.streaming, config: config, checklist: broken, mode: .streaming))
-        #expect(ModeAvailability.isSelectable(.kvm, config: config, checklist: broken, mode: .kvm(degraded: true)))
+        #expect(ModeAvailability.isSelectable(.kvm, config: config, checklist: broken, mode: .kvm))
     }
 
     @Test(arguments: [
         (Mode.off, ModeTarget.off, true), (.off, .kvm, false), (.off, .streaming, false),
-        (.kvm(degraded: false), .off, false), (.kvm(degraded: false), .kvm, true),
-        (.kvm(degraded: false), .streaming, false),
-        // A degraded KVM is repaired by selecting KVM again, so that is a real transition.
-        (.kvm(degraded: true), .off, false), (.kvm(degraded: true), .kvm, false),
-        (.kvm(degraded: true), .streaming, false),
+        (.kvm, .off, false), (.kvm, .kvm, true),
+        (.kvm, .streaming, false),
         (.streaming, .off, false), (.streaming, .kvm, false), (.streaming, .streaming, true),
         (.transitioning, .off, false), (.transitioning, .kvm, false), (.transitioning, .streaming, false),
     ] as [(Mode, ModeTarget, Bool)])
-    func onlyReachingTheModeThatAlreadyRunsHealthyIsANoOp(current: Mode, target: ModeTarget, expected: Bool) {
+    func onlyReachingTheModeThatAlreadyRunsIsANoOp(current: Mode, target: ModeTarget, expected: Bool) {
         #expect(ModeAvailability.isNoOp(current: current, target: target) == expected)
     }
 
-    @Test func aDegradedKVMCanBeSelectedToRepairItWithoutTheChecklist() {
-        let broken = checklist([.ssh: .failed])
-        #expect(ModeAvailability.isSelectable(.kvm, config: config, checklist: broken, mode: .kvm(degraded: true)))
-        // The mode that already runs counts as the current choice whatever the checklist says.
-        #expect(ModeAvailability.isSelectable(.kvm, config: config, checklist: broken, mode: .kvm(degraded: false)))
-    }
-
     @Test(arguments: [
-        (.off, false), (.kvm(degraded: false), false), (.kvm(degraded: true), false),
+        (.off, false), (.kvm, false),
         (.streaming, true), (.transitioning, true),
     ] as [(Mode, Bool)])
     func installsAreBlockedOnlyWhileStreamingOrTransitioning(mode: Mode, blocked: Bool) {

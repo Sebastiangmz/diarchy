@@ -30,7 +30,7 @@ def _signal_process_group(child: subprocess.Popen[bytes], sig: signal.Signals) -
         return
     try:
         os.killpg(child.pid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # macOS answers EPERM for a group that already exited
         pass
 
 

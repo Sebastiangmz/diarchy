@@ -69,6 +69,22 @@ private struct Fixture {
         }
     }
 
+    @Test(arguments: ["Applications/Moonlight.app/Contents/MacOS/Moonlight", ".local/bin/diarchy-stream"])
+    func macInstallUpdatesStreamingThatIsAlreadyOnThisMac(installed: String) async throws {
+        try await withTempDirAsync { root in
+            let fixture = try Fixture(root: root)
+            fixture.scriptsSucceed()
+            let installer = fixture.installer  // built before streaming appears: it is read at the install
+            let url = fixture.paths.home.appendingPathComponent(installed)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "#!/bin/sh\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            try await installer.installMac(includeStreaming: false, onLine: { _ in })
+            #expect(fixture.runner.calls.map(\.executable) == macScripts.map(fixture.script))
+        }
+    }
+
     @Test func macInstallRecordsThePayloadVersionAfterEveryScriptSucceeds() async throws {
         try await withTempDirAsync { root in
             let fixture = try Fixture(root: root)

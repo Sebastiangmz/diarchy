@@ -4,7 +4,7 @@
 
 Diarchy is a menu-bar app for Apple Silicon Macs. It controls an Omarchy machine (Arch Linux with Hyprland) over SSH.
 You pick one mode from the menu bar: share your Mac keyboard and mouse with the host, or stream the host screen to
-your Mac. Clipboard and file transfer work between both machines.
+your Mac. Clipboard and file transfer work between both machines in every mode, also in Off.
 
 Status: public beta (0.1.0-beta.1)
 
@@ -20,10 +20,16 @@ Diarchy does and what we measured on one pair of test machines. This player uses
   - **KVM** uses [Lan Mouse](https://github.com/feschber/lan-mouse). Your Mac keyboard and mouse move across to the host.
   - **Streaming** uses [Sunshine](https://github.com/LizardByte/Sunshine) on the host and
     [Moonlight](https://github.com/moonlight-stream/moonlight-qt) on the Mac.
-- **Clipboard.** Text copied on one machine can be pasted on the other.
+    It can open in a window or in full screen, with the sound of the host, in H.264, HEVC or AV1.
+- **Clipboard.** Text (up to 1 MB) and images (up to 20 MB) copied on one machine can be pasted on the other. Items that
+  a password manager marks as secret stay on the Mac. One switch in the menu turns clipboard and files off.
 - **File portal.** Drop files on the Mac app to send them to the host over SSH and rsync.
-- **LAN or Tailscale.** Diarchy uses the local network when it can and your Tailscale network otherwise.
-- **Lid-closed server mode.** A laptop host can keep streaming with the lid closed, with a virtual display.
+- **LAN or Tailscale.** Diarchy uses the local network when it can and your Tailscale network otherwise. It finds the
+  host again when its LAN address changes.
+- **Virtual display.** The stream can use a display with the size of your Mac. Your windows move to it when you connect
+  and return to the host's screen when you leave; meanwhile the host's own screen shows an empty desktop. To see the same
+  on both machines, set **Stream Output** to **Automatic**. A laptop host can stream with the lid closed.
+- **Host panel.** The menu shows how the host is doing and opens a terminal on it.
 
 ## How it works
 
@@ -88,13 +94,14 @@ When all eight steps pass, pick a mode in the menu bar. KVM needs the Accessibil
 | Host | GPU | Mac | macOS | KVM | Clipboard and files | Streaming | Lid closed | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | MSI Cyborg 15 (Omarchy) | Intel iGPU + NVIDIA dGPU | MacBook Pro, M-series | 14 or later | works | works | works | works | maintainer |
+| MSI Cyborg 15 (Omarchy) | Intel iGPU + NVIDIA dGPU | MacBook Air, M5 | 27.3 | works | works | works | untested | maintainer |
 
 The source is [docs/compat/matrix.yml](docs/compat/matrix.yml). A missing row means unknown, not unsupported.
 Send a row with the [hardware report form](.github/ISSUE_TEMPLATE/hardware-report.yml).
 
 ## Known limitations
 
-**Tested on exactly one setup:** one Apple Silicon Mac and one Omarchy laptop (Intel iGPU and NVIDIA dGPU, hybrid).
+**Tested with one host only:** an Omarchy laptop (Intel iGPU and NVIDIA dGPU, hybrid), and the Macs in the table above.
 Everything else is untested, not supported. If it works for you, or does not, send a hardware report. That is the
 most useful help right now.
 
@@ -110,7 +117,10 @@ What is most likely to break, and why:
 - **Sunshine runs as an AppImage.** The limits of the upstream AppImage apply: no KMS capture, and possible frame
   drops under heavy GPU load.
 - **Lid and power.** Closing the lid suspends the host unless you apply the logind change that the app suggests.
-- **Network.** Wi-Fi and Tailscale streaming were tried on one network. Expect latency differences.
+- **Network.** Wi-Fi and Tailscale streaming were tried on one network. Expect latency differences. Wi-Fi power saving on
+  the host can break the audio of a stream over the LAN; the checklist then shows a command that turns it off.
+- **Several Macs.** More than one Mac can pair with a host, but clipboard and files work with one Mac at a time: the Mac
+  that connects last takes them over.
 - **Mac side.** Apple Silicon with macOS 14 or later. The app is not notarized, and Lan Mouse needs the Accessibility
   permission. Other Mac models and macOS versions are untested.
 - **App Translocation.** The app can run from an App Translocation path if you moved it with Terminal.

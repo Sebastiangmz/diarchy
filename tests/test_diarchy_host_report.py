@@ -10,20 +10,25 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_diarchy_host_support import AgentCase, HOST
+from tests.test_diarchy_host_support import AgentCase, HOST, VERSION
 
 sys.path.insert(0, str(HOST))
-import diarchy_host  # noqa: E402
 from diarchy_host import cli, common, report  # noqa: E402
-
-CONTRACT_VERSION = "0.1.0-beta.1"
 TOP_KEYS = {"schema", "ok", "command", "diarchy_host_version", "os", "hyprland", "gpus", "capture", "nvidia",
             "sunshine", "lan_mouse", "power", "network", "sysfs_snapshot"}
 LEAKS = ["192.0.2.10", "100.64.0.10", "00:00:5e:00:53:01", "example-ssid", "host.example", "/home/user/x",
          "SN12345678"]
 
+# Like the real one over SSH: only `instances -j` answers without HYPRLAND_INSTANCE_SIGNATURE.
 HYPRCTL = """\
-import json, sys
+import json, os, sys
+if sys.argv[1:] == ["instances", "-j"]:
+    print(json.dumps([{"instance": "old", "wl_socket": "wayland-0", "pid": 10, "time": 1},
+                      {"instance": "live", "wl_socket": "wayland-1", "pid": 11, "time": 2},
+                      {"instance": "dead", "wl_socket": "wayland-9", "pid": 0, "time": 9}]))
+    sys.exit(0)
+if (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"), os.environ.get("WAYLAND_DISPLAY")) != ("live", "wayland-1"):
+    sys.exit("HYPRLAND_INSTANCE_SIGNATURE not set!")
 if sys.argv[1:] == ["version", "-j"]:
     print(json.dumps({"version": "0.54.0", "branch": "main", "commit": "abc", "tag": "v0.54.0"}))
 elif sys.argv[1:] == ["-j", "monitors", "all"]:
@@ -78,15 +83,25 @@ class ReportCase(AgentCase):
         self.tool("nmcli", "print('yes:example-ssid')", "NMCLI_BIN")
         bindir = self.home / ".local" / "bin"
         bindir.mkdir(parents=True)
-        for name, text in (("sunshine", "Sunshine version: v2026.516.143833"), ("lan-mouse", "lan-mouse 0.11.0")):
+        self.sunshine_ran = self.root / "sunshine-ran"
+        for name, body in (("sunshine", f"open({str(self.sunshine_ran)!r}, 'w')"),
+                           ("lan-mouse", "print('lan-mouse 0.11.0')")):
             path = bindir / name
-            path.write_text(f"#!{sys.executable}\nprint({text!r})\n")
+            path.write_text(f"#!{sys.executable}\n{body}\n")
             path.chmod(0o755)
+        self.opt = self.home / ".local" / "opt"
+        self.sunshine_folder("2026.914.233613")
+        (self.opt / "sunshine").symlink_to("sunshine-2026.914.233613")
         self.env.update({
             "DIARCHY_SYSFS_ROOT": str(self.sysfs), "DIARCHY_PROC_ROOT": str(self.proc),
             "DIARCHY_OS_RELEASE": str(self.root / "os-release"), "OMARCHY_PATH": str(self.omarchy),
             "USER": "user", "LOGNAME": "user",
         })
+
+    def sunshine_folder(self, version: str) -> None:
+        folder = self.opt / f"sunshine-{version}"
+        folder.mkdir(parents=True)
+        (folder / "AppRun").write_text("")
 
     def net(self, name: str, *, virtual: bool = False, wireless: bool = False, up: bool = False) -> None:
         base = self.sysfs / ("devices/virtual" if virtual else "devices/pci0") / "net" / name
@@ -107,13 +122,6 @@ class ReportCase(AgentCase):
             return report.handle([])
 
 
-class VersionTests(unittest.TestCase):
-    def test_all_versions_agree(self) -> None:
-        self.assertEqual(diarchy_host.__version__, CONTRACT_VERSION)
-        self.assertEqual((HOST / "VERSION").read_text().strip(), CONTRACT_VERSION)
-        self.assertEqual(common.agent_version(), diarchy_host.__version__)
-
-
 class ReportShapeTests(ReportCase):
     def test_every_contract_key_is_present_with_contract_values(self) -> None:
         self.net("wlan0", wireless=True)
@@ -131,11 +139,24 @@ class ReportShapeTests(ReportCase):
         self.assertEqual(body["capture"], {"output": "eDP-1", "render_node": "renderD129", "driver": "i915",
                                            "encoder": "vaapi", "unsupported_reason": None})
         self.assertEqual(body["nvidia"], {"driver_version": "580.95", "modeset": True})
-        self.assertEqual(body["sunshine"], {"installed": True, "version": "2026.516.143833"})
+        self.assertEqual(body["sunshine"], {"installed": True, "version": "2026.914.233613"})
+        self.assertFalse(self.sunshine_ran.exists(), "the report never executes Sunshine")
         self.assertEqual(body["lan_mouse"], {"installed": True, "version": "0.11.0"})
         self.assertEqual(body["power"], {"has_lid": True, "has_battery": True, "lid_policy_ok": True})
         self.assertEqual(body["network"], {"wifi": True, "ethernet_up": True, "tailscale": True})
         self.assertEqual(body["sysfs_snapshot"][0]["pci"], "0000:00:02.0")
+
+    def test_sunshine_version_is_the_folder_in_use_not_the_newest_one(self) -> None:
+        self.sunshine_folder("2027.1.1")  # an upgrade that did not switch over
+        self.assertEqual(self.run_report()["sunshine"]["version"], "2026.914.233613")
+
+    def test_sunshine_version_of_an_install_without_the_link_is_the_newest_folder(self) -> None:
+        (self.opt / "sunshine").unlink()
+        self.sunshine_folder("2026.1000.1")
+        self.sunshine_folder("2026.999.5")
+        (self.opt / "sunshine-custom").mkdir()
+        self.assertEqual(self.run_report()["sunshine"]["version"], "2026.1000.1")
+        self.assertFalse(self.sunshine_ran.exists())
 
     def test_network_ignores_virtual_and_down_interfaces(self) -> None:
         self.net("eth0", up=False)
@@ -258,7 +279,7 @@ class CliTests(ReportCase):
         self.assertEqual(code, 0)
         self.assertEqual(set(body), TOP_KEYS)
         self.assertEqual((body["schema"], body["ok"], body["command"]), (1, True, "report"))
-        self.assertEqual(body["diarchy_host_version"], CONTRACT_VERSION)
+        self.assertEqual(body["diarchy_host_version"], VERSION)
         self.assertEqual(extra_code, 64)
         self.assertIn("report", cli.USAGE)
 

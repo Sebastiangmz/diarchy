@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -15,6 +17,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import BinaryIO, Collection
@@ -25,6 +28,9 @@ MAX_ERROR_CHARS = 512
 COPY_CHUNK_BYTES = 1024 * 1024
 OUTBOX = Path.home() / "Drop" / "to-mac"
 SOCKET_NAME = "diarchy-file-portal.sock"
+PROGRAM = "diarchy-file-portal-remote"
+# How long an older session has to end after TERM, and again after KILL.
+SESSION_GRACE = 2.0
 
 
 def _read_exact(stream: BinaryIO, size: int, *, clean_eof: bool = False) -> bytes | None:
@@ -353,6 +359,7 @@ class PortalRemote:
         self.output_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.server: socket.socket | None = None
+        self.socket_inode: int | None = None
         self.handler_lock = threading.Lock()
         self.handlers: set[threading.Thread] = set()
         self.handler_connections: set[socket.socket] = set()
@@ -458,23 +465,18 @@ class PortalRemote:
         self.join_handlers()
 
     def _prepare_socket(self) -> socket.socket:
+        """Listen for drops. A newer session takes the socket over: the Mac reconnected, and the old SSH session
+        can stay half-dead on the host for hours."""
         self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.socket_path.exists() or self.socket_path.is_symlink():
             existing = self.socket_path.lstat()
             if not stat.S_ISSOCK(existing.st_mode) or existing.st_uid != os.getuid():
                 raise RuntimeError(f"refusing unsafe existing socket: {self.socket_path}")
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                probe.connect(str(self.socket_path))
-            except ConnectionRefusedError:
-                self.socket_path.unlink()
-            else:
-                raise RuntimeError("another file portal receiver is active")
-            finally:
-                probe.close()
+            self.socket_path.unlink()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
+        self.socket_inode = self.socket_path.lstat().st_ino
         server.listen(4)
         server.settimeout(0.5)
         self.server = server
@@ -495,8 +497,11 @@ class PortalRemote:
                 self._start_handler(connection)
         finally:
             server.close()
-            if self.socket_path.exists() or self.socket_path.is_symlink():
-                self.socket_path.unlink()
+            try:
+                if self.socket_path.lstat().st_ino == self.socket_inode:
+                    self.socket_path.unlink()
+            except FileNotFoundError:
+                pass
 
     def handle_ack(self, record: dict[str, object]) -> None:
         request_id = record.get("id")
@@ -557,21 +562,61 @@ class PortalRemote:
             self.notify_pending_disconnect()
 
 
+def is_session(pid: int) -> bool:
+    """True when `pid` runs this program: a recorded PID can belong to another process by now."""
+    try:
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=5
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return re.match(rf"(?:\S*/)?[Pp]ython[\d.]*\s+(?:.*/)?{re.escape(PROGRAM)}(?:\s|$)", command) is not None
+
+
+def end_session(pid: int) -> None:
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        if not is_session(pid):
+            return
+        try:
+            os.kill(pid, signum)
+        except OSError:
+            return
+        deadline = time.monotonic() + SESSION_GRACE
+        while is_session(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def replace_older_session(directory: str) -> None:
+    """End the earlier session of this program for this user, then record this one. After a Mac sleep sshd keeps the
+    dead session for hours. The record is never removed: a PID is verified before any signal."""
+    descriptor = os.open(os.path.join(directory, f"{PROGRAM}.pid"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "r+") as record:
+        fcntl.flock(record, fcntl.LOCK_EX)  # sessions that start together take turns, so exactly one stays
+        older = record.read(32).strip()
+        if older.isdigit() and int(older) not in (0, os.getpid()):
+            end_session(int(older))
+        record.seek(0)
+        record.truncate()
+        record.write(f"{os.getpid()}\n")
+
+
 def main() -> int:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime_dir:
         print("XDG_RUNTIME_DIR is not set", file=sys.stderr)
         return 2
-    remote = PortalRemote(Path(runtime_dir) / SOCKET_NAME)
 
     def stop(_signum: int, _frame: object) -> None:
-        remote.stop_event.set()
-        if remote.server is not None:
-            remote.server.close()
+        # Raising ends the blocking read of the Mac's answers; `run` then closes the socket and its handlers.
+        raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    return remote.run()
+    try:
+        replace_older_session(runtime_dir)
+    except OSError as error:
+        print(f"{PROGRAM}: cannot end an earlier session: {error}", file=sys.stderr)
+    return PortalRemote(Path(runtime_dir) / SOCKET_NAME).run()
 
 
 if __name__ == "__main__":

@@ -120,5 +120,71 @@ class WifiRoamingTests(ProbeCase):
         )
 
 
+def nmcli_devices(wifi_state: str = "connected", connection: str = "example-connection") -> str:
+    return (
+        "import sys\n"
+        "if 'show' in sys.argv:\n"
+        f"    print({connection!r} if sys.argv[-1] == 'wlo1' else 'other-connection')\n"
+        "elif 'DEVICE,TYPE,STATE' in sys.argv:\n"
+        "    print('enp0s1:ethernet:connected')\n"
+        f"    print('wlo1:wifi:{wifi_state}')\n"
+        "    print('p2p-dev-wlo1:wifi-p2p:disconnected')\n"
+        "    print('lo:loopback:connected (externally)')\n"
+    )
+
+
+class WifiPowerSaveTests(ProbeCase):
+    """Power saving on the host's Wi-Fi loses the voice class, which carries the stream's audio."""
+
+    def install_tools(self, power_save: str = "on", nmcli: str | None = None) -> None:
+        self.tool(
+            "iw",
+            "import os, sys\n"
+            "open(os.environ['FAKE_LOG'], 'a').write('iw ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+            f"print('Power save: {power_save}')\n",
+            "IW_BIN",
+        )
+        self.tool("nmcli", nmcli or nmcli_devices(), "NMCLI_BIN")
+
+    def power_save(self, *args: str) -> dict | None:
+        found = [a for a in self.probe(*args)["required_actions"] if a["id"] == "wifi-power-save"]
+        return found[0] if found else None
+
+    def test_power_saving_on_the_connected_wifi_recommends_turning_it_off(self) -> None:
+        self.install_tools()
+        action = self.power_save("--streaming")
+        self.assertEqual(action["severity"], "recommended")
+        self.assertEqual(action["command"], "nmcli connection modify example-connection 802-11-wireless.powersave 2 "
+                                            "&& nmcli connection up example-connection")
+        for words in ("audio", "battery", "nmcli connection modify example-connection 802-11-wireless.powersave 0"):
+            self.assertIn(words, action["reason"])
+        self.assertEqual([line for line in self.calls() if line.startswith("iw ")], ["iw dev wlo1 get power_save"])
+
+    def test_nothing_to_do_without_power_saving(self) -> None:
+        self.install_tools("off")
+        self.assertIsNone(self.power_save("--streaming"))
+
+    def test_only_reported_when_streaming_is_requested(self) -> None:
+        self.install_tools()
+        self.assertIsNone(self.power_save())
+
+    def test_a_connection_name_with_spaces_is_quoted(self) -> None:
+        self.install_tools(nmcli=nmcli_devices(connection="Example Connection"))
+        self.assertTrue(self.power_save("--streaming")["command"].endswith("nmcli connection up 'Example Connection'"))
+
+    def test_without_a_connected_wifi_or_a_known_connection_there_is_no_action(self) -> None:
+        for nmcli in (nmcli_devices(wifi_state="disconnected"), nmcli_devices(connection=""), "import sys\nsys.exit(1)\n"):
+            with self.subTest(nmcli=nmcli):
+                self.install_tools(nmcli=nmcli)
+                self.assertIsNone(self.power_save("--streaming"))
+
+    def test_without_iw_or_nmcli_the_probe_still_succeeds_without_the_action(self) -> None:
+        for variable in ("IW_BIN", "NMCLI_BIN"):
+            with self.subTest(missing=variable):
+                self.install_tools()
+                self.env[variable] = str(self.root / "missing-tool")
+                self.assertIsNone(self.power_save("--streaming"))
+
+
 if __name__ == "__main__":
     unittest.main()

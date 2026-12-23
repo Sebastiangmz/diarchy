@@ -10,7 +10,7 @@ Read each command before you run it. Several commands delete folders. The paths 
 
 ### Stop and sign out
 
-1. In Diarchy, switch to Off. Then choose Quit.
+1. In Diarchy, switch to Off. Then choose Quit. Stop the clipboard and file link with `~/.local/bin/diarchy-link off`.
 2. If you enabled "Launch at login": open System Settings, then General, then Login Items. Remove Diarchy.
    If Diarchy is still open, turn the setting off in Diarchy Settings first.
 3. Quit Lan Mouse, Moonlight, Diarchy Drop and Diarchy File Portal if they run.
@@ -38,14 +38,17 @@ An old `~/Applications/Diarchy KVM.app` can exist from an earlier version. Remov
 cd ~/.local/bin && rm -f \
   diarchy-clipboard-bridge diarchy-clipboard-file-transfer-client-doctor diarchy-client-doctor \
   diarchy-config.sh diarchy-file diarchy-file-portal-receiver diarchy-file-portal-send \
+  diarchy-link diarchy-pasteboard \
   diarchy-kvm diarchy-kvm-accessibility-check diarchy-kvm-client-doctor diarchy-kvm-configure \
-  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream
+  diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream \
+  diarchy-lan-learn diarchy-terminal
 ```
 
 ### Configuration and data
 
 ```sh
-# Diarchy configuration (diarchy.conf) and the pinned SSH host key (known_hosts)
+# Diarchy configuration (diarchy.conf), the pinned SSH host key (known_hosts), the learned LAN addresses
+# (lan-hosts) and the shared SSH connection (run/)
 rm -rf ~/.config/diarchy
 # Lan Mouse configuration and certificate (upstream files, also rendered by Diarchy)
 rm -rf ~/.config/lan-mouse
@@ -125,7 +128,7 @@ The list is in `~/.config/lan-mouse/config.toml` on the host. Each entry is one 
 
 ```sh
 # Pinned upstream programs (use the version that you installed)
-rm -rf ~/.local/opt/sunshine-2026.516.143833 ~/.local/opt/lan-mouse-0.11.0
+rm -rf ~/.local/opt/sunshine ~/.local/opt/sunshine-2026.914.233613 ~/.local/opt/lan-mouse-0.11.0
 # Download caches
 rm -rf ~/.cache/diarchy ~/.cache/diarchy-kvm
 # Agent and payload copied by the app
@@ -155,11 +158,15 @@ sudo rm -f /etc/udev/rules.d/60-diarchy-uinput.rules
 sudo udevadm control --reload
 # lid policy drop-in (restores the default lid behavior after the next logind restart or reboot)
 sudo rm -f /etc/systemd/logind.conf.d/60-diarchy.conf
-# firewall rules that you added for Lan Mouse (list them first)
+# reserved Sunshine ports (the kernel forgets them after a reboot)
+sudo rm -f /etc/sysctl.d/99-diarchy-reserved-ports.conf
+# firewall rules that you added for Lan Mouse and Streaming (list them first)
 sudo ufw status numbered
 ```
 
-Delete only the `ufw` rules for UDP port 4242 that you added for Diarchy.
+Delete only the `ufw` rules that you added for Diarchy: UDP port 4242, and Sunshine's ports (TCP 47984, 47989, 48010 and
+UDP 47998-48000, 48010). If you turned Wi-Fi power saving off for Diarchy, `nmcli connection modify <name>
+802-11-wireless.powersave 0` gives the setting back to the system.
 
 ## 3. Check that nothing is left
 

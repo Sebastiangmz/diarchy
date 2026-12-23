@@ -131,7 +131,7 @@ private struct ChecklistRow: View {
         Task {
             switch action {
             case .installMac: await model.installMac(streaming: false)
-            case .installHost: await model.installHost(streaming: model.hostSunshineInstalled)
+            case .installHost: await model.installHost(streaming: false)
             case .confirmHostKey: await model.confirmHostKeyStep()
             case .pair: await model.pair()
             }

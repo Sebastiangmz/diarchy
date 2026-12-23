@@ -32,6 +32,12 @@ struct MenuContent: View {
                 .foregroundStyle(.secondary)
             }
 
+            if model.hasConfig { HostPanelView() }
+
+            Divider()
+
+            LinkRow()
+
             Divider()
 
             VStack(spacing: 2) {
@@ -87,8 +93,6 @@ struct MenuContent: View {
             ForEach(MenuMode.allCases) { choice in
                 let selected = choice == current
                 let enabled = model.isSelectable(choice.target)
-                // The selected segment of a degraded KVM stays clickable: choosing it again repairs it.
-                let repairs = choice == .kvm && model.mode.mode == .kvm(degraded: true)
                 Button {
                     Task { await model.setMode(choice.target) }
                 } label: {
@@ -102,9 +106,8 @@ struct MenuContent: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!enabled)
-                .help(help(for: choice, enabled: enabled, repairs: repairs))
+                .help(help(for: choice, enabled: enabled))
                 .accessibilityLabel(choice.title)
-                .accessibilityHint(repairs ? "Repairs KVM" : "")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -114,9 +117,8 @@ struct MenuContent: View {
         .accessibilityLabel("Mode")
     }
 
-    private func help(for choice: MenuMode, enabled: Bool, repairs: Bool) -> String {
-        if repairs && enabled { return "Repairs KVM" }
-        return enabled ? "Switch to \(choice.title)" : (model.modesDisabledReason ?? choice.title)
+    private func help(for choice: MenuMode, enabled: Bool) -> String {
+        enabled ? "Switch to \(choice.title)" : (model.modesDisabledReason ?? choice.title)
     }
 
     private func openSettings(_ request: SettingsTabChoice.Request) {
@@ -131,7 +133,7 @@ struct MenuContent: View {
 }
 
 /// A command row of the popover. Like a native menu item it fills with the accent color under the pointer.
-private struct MenuRow: View {
+struct MenuRow: View {
     let title: String
     let symbol: String
     let action: () -> Void
@@ -219,6 +221,8 @@ private final class WindowObservingView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // macOS shows no hideable window of a hidden app, so after `open -j` a click on the menu bar icon did nothing.
+        window?.canHide = false
         onWindowChange?(window)
     }
 }

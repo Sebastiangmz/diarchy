@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
 from tests.test_diarchy_host_support import HOST, AgentCase
 
-VERSION = "2026.516.143833"
+VERSION = "2026.914.233613"
 LAUNCHER_MARKER = "# DIARCHY_LIBVA_PATH marks the launcher that Diarchy installed\n"
 
 FAKE_APPIMAGE = """#!/usr/bin/env bash
@@ -91,8 +92,9 @@ class InstallerCase(AgentCase):
         path.write_text(text)
         path.chmod(0o755)
 
-    def systemctl(self, active: tuple[str, ...] = (), fail: tuple[str, ...] = ()) -> None:
-        """A stateful `systemctl --user` that handles several units per call. `fail` holds "<verb> <unit>" pairs."""
+    def systemctl(self, active: tuple[str, ...] = (), fail: tuple[str, ...] = (), on: str = "", then: str = "") -> None:
+        """A stateful `systemctl --user` that handles several units per call. `fail` holds "<verb> <unit>" pairs.
+        `then` runs in the fake after the call that starts with `on` took effect; its parent is the installer."""
         state = self.root / "state"
         shutil.rmtree(state, ignore_errors=True)
         state.mkdir()
@@ -112,6 +114,7 @@ class InstallerCase(AgentCase):
             '  stop) for unit in "${units[@]}"; do rm -f "$state/$unit"; done;;\n'
             '  is-active) for unit in "${units[@]}"; do [[ -n $unit ]] && [[ -e $state/$unit ]] && exit 0; done; exit 3;;\n'
             'esac\n'
+            + (f'[[ "${{args[*]}}" == {on!r}* ]] && {{ {then}; }}\n' if on else "") +
             'exit 0\n',
         )
 
@@ -259,6 +262,92 @@ class LidTests(InstallerCase):
     def test_no_lid_warning_on_a_laptop_that_ignores_lid_close(self) -> None:  # B-20
         self.add_lid()
         self.assertNotIn("Lid close", self.ok_install(FAKE_LID_IGNORED="1").stderr)
+
+
+class UpgradeTests(InstallerCase):
+    def previous_install(self) -> Path:
+        """A host that runs an older Sunshine with a paired client and a Diarchy login."""
+        old = self.opt / "sunshine-2026.516.143833"
+        old.mkdir(parents=True)
+        (old / "AppRun").write_text("old")
+        (self.opt / "sunshine").symlink_to(old.name)
+        self.config.mkdir(parents=True)
+        (self.config / "sunshine_state.json").write_text('{"root": {"named_devices": ["mac"]}}')
+        (self.config / ".diarchy-ui").write_text("username=host\npassword=kept-password\n")
+        self.script("payload/host/sunshine", FAKE_LAUNCHER.replace(
+            "echo creds >>\"$FAKE_LOG\"\n    printf '{}' >\"$HOME/.config/sunshine/sunshine_state.json\"",
+            "echo \"creds $2 $3\" >>\"$FAKE_LOG\""))
+        return old
+
+    def test_upgrade_downloads_the_release_asset_and_switches_to_it(self) -> None:
+        old = self.previous_install()
+        self.ok_install()
+        download = next(call for call in self.calls() if call.startswith("curl "))
+        self.assertIn(f"/releases/download/v{VERSION}/Sunshine_{VERSION}_x86_64.AppImage", download)
+        self.assertEqual((self.opt / "sunshine").resolve(), (self.opt / f"sunshine-{VERSION}").resolve())
+        self.assertTrue((self.opt / "sunshine/AppRun").exists())
+        self.assertFalse(old.exists())
+
+    def test_upgrade_keeps_the_pairing_and_the_login(self) -> None:
+        self.previous_install()
+        self.ok_install()
+        self.assertEqual((self.config / "sunshine_state.json").read_text(), '{"root": {"named_devices": ["mac"]}}')
+        self.assertEqual((self.config / ".diarchy-ui").read_text(), "username=host\npassword=kept-password\n")
+        self.assertIn("creds host kept-password", self.calls())
+
+    def test_old_version_stays_when_the_new_one_does_not_validate(self) -> None:
+        old = self.previous_install()
+        self.assertEqual(self.install(FAKE_ENCODER_FAIL="1").returncode, 1)
+        self.assertTrue((old / "AppRun").exists())
+
+    def test_a_real_folder_in_place_of_the_version_link_is_not_replaced(self) -> None:
+        (self.opt / "sunshine").mkdir(parents=True)
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[fail] Refusing to replace unexpected path", result.stderr)
+
+
+class InterruptedInstallTests(InstallerCase):
+    """Whatever ends the installer, KVM comes back and no half-started stream unit stays."""
+
+    RESTART = "restart diarchy-display.service diarchy-sunshine.service"
+
+    def running(self) -> list[str]:
+        return sorted(path.name for path in (self.root / "state").iterdir())
+
+    def test_a_signal_while_the_stream_units_start_brings_kvm_back(self) -> None:
+        for signal_name in ("HUP", "INT", "TERM", "PIPE"):
+            with self.subTest(signal=signal_name):
+                self.systemctl(active=["diarchy-kvm.service"], on=self.RESTART, then=f"kill -{signal_name} $PPID")
+                self.assertNotEqual(self.install().returncode, 0)
+                self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_closed_pipe_brings_kvm_back_and_stops_the_stream_units(self) -> None:
+        gate, go = self.root / "at-gate", self.root / "go"
+        wait = f": >{str(gate)!r}; for i in {{1..200}}; do [[ -e {str(go)!r} ]] && break; /bin/sleep 0.05; done"
+        self.systemctl(active=["diarchy-kvm.service"], on="daemon-reload", then=wait)
+        process = subprocess.Popen(["bash", str(self.payload / "install.sh")], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 30
+        while not gate.exists():
+            self.assertLess(time.monotonic(), deadline, "the installer never reached daemon-reload")
+            time.sleep(0.02)
+        process.stdout.close()  # the ssh connection is gone
+        process.stderr.close()
+        go.write_text("")
+        self.assertNotEqual(process.wait(timeout=30), 0)
+        self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_failed_validation_stops_the_stream_units(self) -> None:
+        self.systemctl(active=["diarchy-kvm.service"])
+        self.assertEqual(self.install(FAKE_ENCODER_FAIL="1").returncode, 1)
+        self.assertEqual(self.running(), ["diarchy-kvm.service"])
+
+    def test_a_signal_during_the_download_leaves_no_partial_file(self) -> None:
+        self.script("tools/curl", 'while (( $# )); do [[ $1 == --output ]] && : >"$2"; shift; done\nkill -TERM $PPID\n')
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertEqual(list((self.root / "cache/diarchy").iterdir()), [])
 
 
 class OldVersionPruneTests(InstallerCase):

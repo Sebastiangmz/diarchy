@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
 
 from pathlib import Path
 
 from tests.test_diarchy_host_gpu import FakeSysfs
-from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B
+from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B, VERSION
 
 PACKAGE_TOOLS = ("wl-copy", "wl-paste", "rsync", "notify-send", "openssl", "jq", "curl")
 NOOP = "pass\n"
@@ -120,7 +121,7 @@ class PlatformPayloadTests(ProbeCase):
         self.assertEqual(body["schema"], 1)
         self.assertIs(body["ok"], True)
         self.assertEqual(body["command"], "probe")
-        self.assertEqual(body["agent_version"], "0.1.0-beta.1")
+        self.assertEqual(body["agent_version"], VERSION)
         self.assertEqual(set(body), {"schema", "ok", "command", "agent_version", "platform", "session",
                                      "components", "kvm", "required_actions"})
         platform = body["platform"]
@@ -317,6 +318,71 @@ class StreamingActionTests(ProbeCase):
     def test_streaming_actions_absent_on_unsupported_platform(self) -> None:
         self.os_release.write_text("NAME=Ubuntu\nID=ubuntu\n")
         self.assertEqual(self.probe("--streaming")["required_actions"], [])
+
+
+RESERVE_FILE = "/etc/sysctl.d/99-diarchy-reserved-ports.conf"
+
+
+class StreamPortReservationTests(ProbeCase):
+    """Other programs' connections can take Sunshine's ports out of the host's ephemeral range."""
+
+    def ports(self, reserved: str = "", local_range: str = "32768\t60999") -> None:
+        ipv4 = self.proc / "sys/net/ipv4"
+        ipv4.mkdir(parents=True, exist_ok=True)
+        (ipv4 / "ip_local_reserved_ports").write_text(reserved + "\n")
+        (ipv4 / "ip_local_port_range").write_text(local_range + "\n")
+
+    def reservation(self, *args: str) -> dict | None:
+        found = [a for a in self.probe(*args)["required_actions"] if a["id"] == "reserve-stream-ports"]
+        return found[0] if found else None
+
+    def installed_sunshine(self) -> None:
+        sunshine = self.home / ".local/bin/sunshine"
+        sunshine.parent.mkdir(parents=True)
+        sunshine.write_text("#!/bin/sh\n")
+        sunshine.chmod(0o755)
+
+    def test_is_recommended_when_streaming_is_wanted_or_installed(self) -> None:
+        self.ports()
+        self.assertIsNone(self.reservation())  # KVM only
+        action = self.reservation("--streaming")
+        self.assertEqual(action["severity"], "recommended")
+        self.installed_sunshine()
+        self.assertEqual(self.reservation(), action)
+
+    def test_is_not_shown_when_nothing_can_take_a_port(self) -> None:
+        for reserved, local_range in (("47984,47989-47990,47998-48000,48010", "32768\t60999"),
+                                      ("40000-50000", "32768\t60999"), ("", "49152\t65535")):
+            with self.subTest(reserved=reserved, local_range=local_range):
+                self.ports(reserved, local_range)
+                self.assertIsNone(self.reservation("--streaming"))
+
+    def test_one_unreserved_port_in_the_range_is_enough(self) -> None:
+        for reserved, local_range in (("47984,47989-47990,47998-47999,48010", "32768\t60999"),
+                                      ("", "48010\t60999")):
+            with self.subTest(reserved=reserved, local_range=local_range):
+                self.ports(reserved, local_range)
+                self.assertIsNotNone(self.reservation("--streaming"))
+
+    def test_unreadable_port_settings_recommend_nothing(self) -> None:
+        self.assertIsNone(self.reservation("--streaming"))
+
+    def test_the_command_keeps_reserved_ports_survives_a_reboot_and_acts_at_once(self) -> None:
+        self.ports("8080,9000-9002")
+        command = self.reservation("--streaming")["command"]
+        fakes = self.root / "root-tools"
+        fakes.mkdir()
+        for name, body in (("sudo", 'exec "$@"'), ("tee", f'echo "tee $*" >>"{fakes}/log"; cat >"{fakes}/written"'),
+                           ("sysctl", f'echo "sysctl $*" >>"{fakes}/log"')):
+            (fakes / name).write_text(f"#!/bin/sh\n{body}\n")
+            (fakes / name).chmod(0o755)
+        result = subprocess.run(["/bin/bash", "-c", command], env={"PATH": f"{fakes}:/bin:/usr/bin"},
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((fakes / "written").read_text(), "net.ipv4.ip_local_reserved_ports = "
+                         "8080,9000-9002,47984,47989-47990,47998-48000,48010\n")
+        self.assertEqual((fakes / "log").read_text().splitlines(),
+                         [f"tee {RESERVE_FILE}", f"sysctl -p {RESERVE_FILE}"])
 
 
 class ComponentTests(ProbeCase):

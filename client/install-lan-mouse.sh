@@ -115,8 +115,11 @@ rm -rf "$lan_mouse_stage"
   || fail "staged Lan Mouse bundle identity changed"
 "$CODESIGN_BIN" --verify --deep --strict "$lan_mouse_stage" \
   || fail "staged Lan Mouse code signature is invalid"
+# A first install shows the Lan Mouse window, which leads to the Accessibility permission. An upgrade does not.
+start_command=("$OPEN_BIN" -gj "$LAN_MOUSE_APP")
 # Swap by rename: keep the old bundle until the new one is in place.
 if [[ -e $LAN_MOUSE_APP ]]; then
+  start_command+=(--args daemon)
   lan_mouse_backup="$APPLICATIONS_DIR/.Lan Mouse.app.old.$$"
   rm -rf "$lan_mouse_backup"
   mv "$LAN_MOUSE_APP" "$lan_mouse_backup" || fail "could not move the existing Lan Mouse.app aside"
@@ -182,6 +185,6 @@ else
   printf '[info] Not configured yet; open Diarchy to create diarchy.conf\n'
 fi
 
-"$OPEN_BIN" -gj "$LAN_MOUSE_APP"
+"${start_command[@]}"
 printf '[ok] Installed Lan Mouse %s and Diarchy KVM commands\n' "$VERSION"
 printf '[next] Run %s/install-clipboard-file-transfer.sh, grant Accessibility to Lan Mouse in System Settings, then run %s/diarchy-kvm-client-doctor.\n' "$SOURCE_DIR" "$BIN_DIR"

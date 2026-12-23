@@ -3,7 +3,8 @@ set -euo pipefail
 
 HYPRCTL_BIN=${HYPRCTL_BIN:-hyprctl}
 JQ_BIN=${JQ_BIN:-jq}
-TARGET_DIR=$HOME/.local/opt/sunshine-2026.516.143833
+# The installer points this link at the version folder in use.
+TARGET_DIR=$HOME/.local/opt/sunshine
 LIBVA_PATH=${DIARCHY_LIBVA_PATH:-/usr/lib/libva.so.2}
 LIBVA_DRM_PATH=${DIARCHY_LIBVA_DRM_PATH:-/usr/lib/libva-drm.so.2}
 LIBVA_DRIVERS_DIR=${DIARCHY_LIBVA_DRIVERS_DIR:-/usr/lib/dri}
@@ -38,7 +39,7 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
 DISPLAY_BIN=${DIARCHY_DISPLAY_BIN:-$HOME/.local/bin/diarchy-display}
 
-# Sunshine 2026.516.143833 reads `output_name` in two places. The startup probe (wlgrab init) matches it against the
+# Sunshine reads `output_name` in two places. The startup probe (wlgrab init) matches it against the
 # Wayland output names first and only then as an index. Each client session (video.cpp refresh_displays) compares it
 # with the output names only. An index pin therefore splits them: the probe takes monitor N, the session takes the
 # first monitor. The output name matches in both. Runs after `diarchy-display reconcile`, so the headless output

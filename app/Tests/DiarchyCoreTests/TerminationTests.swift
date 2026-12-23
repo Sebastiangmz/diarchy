@@ -55,7 +55,7 @@ private func neverWakes() async {
 
 @Suite struct TerminationTests {
     @Test func offAndKVMTerminateImmediatelyWithoutCleanup() async {
-        for mode in [Mode.off, .kvm(degraded: false), .kvm(degraded: true)] {
+        for mode in [Mode.off, .kvm] {
             let log = Log()
             let reply = await begin(mode: mode, log: log) {}
             #expect(reply == .now)
@@ -72,7 +72,7 @@ private func neverWakes() async {
 
     @Test func aRunningPairingNeedsCleanupEvenWhenKVMIsOn() async {
         let log = Log()
-        let reply = await begin(mode: .kvm(degraded: false), pairingRunning: true, log: log) {}
+        let reply = await begin(mode: .kvm, pairingRunning: true, log: log) {}
         #expect(reply == .later)
         #expect(log.all == ["cleanup start", "cleanup end", "reply"])
     }

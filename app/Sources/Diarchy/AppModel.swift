@@ -6,22 +6,19 @@ import Observation
 /// What the menu and the Settings window show, and every action they trigger.
 ///
 /// All state lives on the main actor; every Core call runs off it, through `Backend`, and only plain results come
-/// back. There are no timers: the model changes when the user acts, when a view asks for `refresh()`, and when the
-/// one `ModeController` publishes a change (for example Moonlight quitting by itself).
+/// back. There are no timers: the model changes when the user acts, when a view asks for `refresh()`, when the one
+/// `ModeController` publishes a change (for example Moonlight quitting by itself), and after the Mac woke or changed
+/// networks.
+///
+/// The clipboard and files link is independent of the mode: its commands take no part in `working`, so they never
+/// hold a mode change back, and its failures stay in its own row, never in `lastError`.
 @MainActor @Observable
 final class AppModel {
     // MARK: State
 
     /// Editable copy of the configuration; `sshUser` is empty until one is configured.
     var draft = DiarchyConfig(sshUser: "")
-    var checklist: ChecklistResult? {
-        didSet {
-            // The checklist has no probe while the host agent step fails, so the last answer is kept.
-            if let probe = checklist?.probe { hostSunshineInstalled = probe.components.sunshine.installed }
-        }
-    }
-    /// The last host probe said Sunshine is installed: a host reinstall from the checklist must keep it.
-    private(set) var hostSunshineInstalled = false
+    var checklist: ChecklistResult?
     var checklistRunning = false
     var mode = ModeSnapshot(mode: .off)
     var installLog: [String] = []
@@ -56,6 +53,9 @@ final class AppModel {
     var compatibilityRunning = false
     /// Result of the last "Copy Compatibility Report": a short confirmation or the reason it failed.
     var compatibilityMessage: String?
+    /// The last answer of `diarchy-link`; `nil` before the first one.
+    private(set) var link: LinkSnapshot?
+    @ObservationIgnored private var systemEvents: SystemEvents?
 
     /// The configuration as last read from disk; `nil` when there is none (or it cannot be read).
     private var loadedConfig: DiarchyConfig?
@@ -90,13 +90,32 @@ final class AppModel {
         // One controller for the app's lifetime: its exit watcher and the Moonlight child outlive menu and window.
         // Its changes arrive through a stream, so they are applied in order.
         let (changes, continuation) = AsyncStream.makeStream(of: ModeSnapshot.self)
+        let (recoveries, recovered) = AsyncStream.makeStream(of: ConnectionRecovery.self)
+        let connection = ConnectionGate()
+        let monitor = ConnectionMonitor(
+            paths: paths, runner: runner, onRecovery: { recovered.yield($0) }, connection: connection)
         let controller = ModeController(
             paths: paths, runner: runner, agent: HostAgentClient(runner: runner, paths: paths),
             onChange: { continuation.yield($0) },
             windowActivator: MoonlightWindowActivator(
-                runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }))
+                runner: runner, lookup: { RunningApplicationHandle.lookup(pid: $0) }),
+            screen: { await MacHardware.screenFacts() }, decodesAV1: MacHardware.decodesAV1,
+            beforeStreamRestart: { await monitor.settled() }, connection: connection)
         backend = Backend(
-            paths: paths, store: ConfigStore(url: paths.configURL), runner: runner, controller: controller)
+            paths: paths, store: ConfigStore(url: paths.configURL, installedLoader: paths.installedConfigLoader),
+            runner: runner, controller: controller,
+            link: LinkController(paths: paths, runner: runner), monitor: monitor, connection: connection)
+        let events = SystemEvents()
+        systemEvents = events
+        Task {
+            for await event in events.stream { await event.deliver(to: controller, monitor: monitor) }
+        }
+        Task { [weak self] in
+            for await recovery in recoveries {
+                guard let self else { return }
+                await self.apply(recovery: recovery)
+            }
+        }
         Task { [weak self] in
             for await snapshot in changes {
                 guard let self else { return }
@@ -108,7 +127,10 @@ final class AppModel {
         Task { [weak self] in
             await controller.stopOrphanedStream()
             await self?.refresh()
+            // After the mode is known, so that new addresses can restart a KVM that is already on.
+            await self?.refreshAddresses()
         }
+        Task { [weak self] in await self?.syncLink() }
     }
 
     // MARK: Derived
@@ -121,12 +143,16 @@ final class AppModel {
     }
 
     var statusLine: String {
-        StatusLine.make(config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error)
+        StatusLine.make(
+            config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error,
+            warning: mode.warning)
     }
 
     /// How the menu draws `statusLine`: the icon and its color (same inputs, so they never disagree).
     var statusTone: StatusLine.Tone {
-        StatusLine.tone(config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error)
+        StatusLine.tone(
+            config: loadedConfig, checklist: checklist, mode: mode.mode, error: lastError ?? mode.error,
+            warning: mode.warning)
     }
 
     /// Whether the picker's segment for `target` can be chosen now: nothing else may be running, and `ModeAvailability`
@@ -139,6 +165,14 @@ final class AppModel {
 
     /// Why "Install …" cannot be used now (streaming running or a mode change in flight); `nil` when it can.
     var installBlockedReason: String? { ModeAvailability.installBlockedReason(mode: mode.mode) }
+
+    /// The link switch; on until the configuration says otherwise.
+    var linkEnabled: Bool { loadedConfig?.linkEnabled ?? true }
+
+    var linkPresentation: LinkPresentation { LinkPresentation(enabled: linkEnabled, snapshot: link) }
+
+    /// The link is on but the host has not answered yet.
+    var linkIsWaiting: Bool { linkEnabled && link?.status?.state == .connecting }
 
     /// Why KVM and streaming cannot be chosen yet; `nil` when the setup is complete.
     var modesDisabledReason: String? {
@@ -186,15 +220,60 @@ final class AppModel {
         await derived
     }
 
-    /// The cheap refresh the menu runs when it opens: only re-derives the mode (`diarchy-kvm status`, local), so the
-    /// picker is never held back by the checklist's network checks. Single-flight, and it takes no part in the
-    /// action discipline, so it can neither block a mode change nor erase an error (a derived error only ever sets
-    /// `lastError`, see `note(controllerError:)`).
+    /// The cheap refresh the menu runs when it opens: re-derives the mode (`diarchy-kvm status`) and reads the link
+    /// (`diarchy-link status`), both local, so the menu is never held back by the checklist's network checks.
+    /// Single-flight, and it takes no part in the action discipline, so it can neither block a mode change nor erase
+    /// an error (a derived error only ever sets `lastError`, see `note(controllerError:)`). Old host addresses are
+    /// learned again in the background.
     func refreshMode() async {
         guard !modeRefreshing, loadedConfig != nil else { return }
         modeRefreshing = true
         defer { modeRefreshing = false }
+        async let linkRead: Void = refreshLink()
         await backend.refreshMode(configured: true)
+        await linkRead
+        await refreshAddresses()
+    }
+
+    private func refreshAddresses() async {
+        guard loadedConfig != nil else { return }
+        await backend.monitor.refreshAddresses()
+    }
+
+    // MARK: Link
+
+    func refreshLink() async {
+        guard loadedConfig != nil else { return }
+        link = await backend.link.status()
+    }
+
+    /// Turns the link on or off as the configuration on disk says.
+    private func syncLink() async {
+        guard let config = await backend.loadConfig() else { return }
+        link = await backend.link.apply(enabled: config.linkEnabled)
+    }
+
+    /// The menu's switch. It saves only its own field, so it needs no part of the Settings draft.
+    func setLinkEnabled(_ enabled: Bool) async {
+        guard loadedConfig != nil else { return }
+        loadedConfig?.linkEnabled = enabled  // the switch answers at once
+        switch await backend.saveLinkEnabled(enabled, fallback: draft) {
+        case .failure(let error):
+            loadedConfig?.linkEnabled = !enabled
+            link = LinkSnapshot(installed: true, status: link?.status, error: error.description)
+        case .success(let saved):
+            draft.linkEnabled = saved.linkEnabled
+            draftBaseline.linkEnabled = saved.linkEnabled
+            link = nil  // the last status describes the other switch position
+            link = await backend.link.apply(enabled: saved.linkEnabled)
+        }
+    }
+
+    /// What follows a repair of the connection: a KVM reads the new addresses, and the link row is read again.
+    private func apply(recovery: ConnectionRecovery) async {
+        if let error = recovery.error, lastError == nil { lastError = error }
+        if recovery.addressesChanged { await backend.controller.restartKVM() }
+        await refreshLink()
     }
 
     /// Reloads the configuration and re-runs the checklist only. Used at the end of actions, so it never touches the
@@ -250,6 +329,12 @@ final class AppModel {
             loadedConfig = saved
             draftBaseline = saved
             draft = saved
+            if previous.map(saved.connectionDiffers(from:)) ?? false {
+                // Waited for: the check that follows must not go through the connection to the old address.
+                link = await backend.link.connectionChanged(enabled: saved.linkEnabled)
+            } else {
+                Task { await syncLink() }
+            }
             if previous.map(saved.lanMouseConfigDiffers(from:)) ?? true, backend.canConfigureKVM {
                 await applyLanMouseConfig()
             }
@@ -281,7 +366,7 @@ final class AppModel {
             lastError = failure
             return
         }
-        guard case .kvm = mode.mode else { return }
+        guard mode.mode == .kvm else { return }
         guard settled(await backend.controller.setMode(.off), expecting: .off) else { return }
         _ = settled(await backend.controller.setMode(.kvm), expecting: .kvm)
     }
@@ -307,6 +392,7 @@ final class AppModel {
         installChainOpen = failure == nil
         macInstallFailure = failure?.rowMessage
         lastError = failure?.userMessage
+        await restartConnection()
         await recheck()
     }
 
@@ -327,7 +413,14 @@ final class AppModel {
         }
         installRunning = false
         lastError = failure?.userMessage
+        await restartConnection()
         await recheck()
+    }
+
+    /// After an install, successful or not: the shared connection and the link may still run the replaced files.
+    private func restartConnection() async {
+        guard let config = await backend.loadConfig() else { return }
+        link = await backend.link.restart(enabled: config.linkEnabled)
     }
 
     /// Runs `run` with a line sink and appends the lines to `installLog` in the order they arrive.
@@ -618,6 +711,10 @@ private struct Backend: Sendable {
     let store: ConfigStore
     let runner: any CommandRunner
     let controller: ModeController
+    let link: LinkController
+    let monitor: ConnectionMonitor
+    /// Held by installs and pairings, whose commands a drop of the shared connection would cut.
+    let connection: ConnectionGate
 
     private static let localTimeout: TimeInterval = 20
 
@@ -649,6 +746,15 @@ private struct Backend: Sendable {
     func saveSettings(_ draft: DiarchyConfig) async -> Result<DiarchyConfig, ConfigError> {
         do throws(ConfigError) {
             return .success(try store.saveSettings(draft))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Saves only the link switch; `fallback` is the starting point when there is no usable file.
+    func saveLinkEnabled(_ enabled: Bool, fallback: DiarchyConfig) async -> Result<DiarchyConfig, ConfigError> {
+        do throws(ConfigError) {
+            return .success(try store.update(fallback: fallback) { $0.linkEnabled = enabled })
         } catch {
             return .failure(error)
         }
@@ -695,39 +801,49 @@ private struct Backend: Sendable {
     func installMac(
         includeStreaming: Bool, onLine: @escaping @Sendable (String) -> Void
     ) async -> InstallerError? {
-        do throws(InstallerError) {
-            try await Installer(paths: paths, runner: runner).installMac(includeStreaming: includeStreaming, onLine: onLine)
-            return nil
-        } catch {
-            return error
+        await connection.holding {
+            do throws(InstallerError) {
+                try await Installer(paths: paths, runner: runner)
+                    .installMac(includeStreaming: includeStreaming, onLine: onLine)
+                return nil
+            } catch {
+                return error
+            }
         }
     }
 
     func installHost(withStreaming: Bool, onLine: @escaping @Sendable (String) -> Void) async -> InstallerError? {
-        do throws(InstallerError) {
-            try await Installer(paths: paths, runner: runner).installHost(withStreaming: withStreaming, onLine: onLine)
-            return nil
-        } catch {
-            return error
+        await connection.holding {
+            do throws(InstallerError) {
+                try await Installer(paths: paths, runner: runner)
+                    .installHost(withStreaming: withStreaming, onLine: onLine)
+                return nil
+            } catch {
+                return error
+            }
         }
     }
 
     var hostKeyTrust: HostKeyTrust { HostKeyTrust(paths: paths, runner: runner) }
 
     func pair() async -> Result<DiarchyConfig, PairingError> {
-        do throws(PairingError) {
-            return .success(try await Pairing(paths: paths, store: store, runner: runner, agent: agent).pair())
-        } catch {
-            return .failure(error)
+        await connection.holding {
+            do throws(PairingError) {
+                return .success(try await Pairing(paths: paths, store: store, runner: runner, agent: agent).pair())
+            } catch {
+                return .failure(error)
+            }
         }
     }
 
     func pairMoonlight(streamAlreadyRunning: Bool) async -> Result<MoonlightPairingOutcome, MoonlightPairingError> {
         let pairing = MoonlightPairing(paths: paths, runner: runner, agent: agent)
-        do throws(MoonlightPairingError) {
-            return .success(try await pairing.pair(hostStreamAlreadyRunning: streamAlreadyRunning))
-        } catch {
-            return .failure(error)
+        return await connection.holding {
+            do throws(MoonlightPairingError) {
+                return .success(try await pairing.pair(hostStreamAlreadyRunning: streamAlreadyRunning))
+            } catch {
+                return .failure(error)
+            }
         }
     }
 

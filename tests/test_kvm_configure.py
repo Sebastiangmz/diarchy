@@ -248,6 +248,30 @@ class KvmConfigureTests(unittest.TestCase):
             any(n.startswith("config.toml.backup.") for n in names), names
         )
 
+    def test_writes_every_lan_address_before_tailscale_once(self) -> None:
+        self.write_conf()
+        # The mDNS name stays out: Lan Mouse reads only IP addresses and rejects the whole file otherwise.
+        (self.home / "lan-hosts").write_text(f"198.51.100.20\n{LAN_HOST}\n203.0.113.20\nomarchy-lab" + ".local\n")
+        result = self.run_configure()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ips = [LAN_HOST, "198.51.100.20", "203.0.113.20", TAILSCALE_HOST]
+        self.assertEqual(self.target.read_text(), expected_toml("left", ips, None))
+
+    def test_configured_names_are_written_as_their_addresses(self) -> None:
+        self.write_conf(lan="host.example.com", tailscale="tail.example.com")
+        resolver = self.fake_bin / "dscacheutil"
+        resolver.write_text(
+            "#!/bin/sh\n"
+            '[ "$1 $2 $3 $4" = "-q host -a name" ] || exit 64\n'
+            'case "$5" in\n'
+            "  host.example.com) printf 'name: host.example.com\\nip_address: 192.0.2.10\\n' ;;\n"
+            "esac\n")
+        resolver.chmod(0o755)
+        result = self.run_configure(extra_env={"DSCACHEUTIL_BIN": str(resolver)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The name that does not resolve is left out.
+        self.assertEqual(self.target.read_text(), expected_toml("left", ["192.0.2.10"], None))
+
     def test_honours_diarchy_config_sh_override(self) -> None:
         self.write_conf()
         fake_loader = self.home / "fake-loader.sh"

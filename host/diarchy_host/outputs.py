@@ -8,6 +8,7 @@ from . import common
 from .common import AgentError
 
 HEADLESS_OUTPUT = "DIARCHY"
+FALLBACK_OUTPUT = "FALLBACK"  # the output Hyprland makes up while it has no monitor
 INTERNAL_PREFIXES = ("eDP-", "LVDS-", "DSI-")
 OUTPUT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
@@ -19,7 +20,7 @@ def is_internal(name: str) -> bool:
 def list_monitors() -> list[dict] | None:
     """Parsed `hyprctl -j monitors all`, or `None` when it cannot be run or parsed."""
     try:
-        result = common.run([common.resolve_bin("HYPRCTL_BIN", "hyprctl"), "-j", "monitors", "all"])
+        result = common.hyprctl("-j", "monitors", "all")
     except AgentError:
         return None
     if result.returncode != 0:
@@ -42,8 +43,8 @@ def resolve_output(requested: str, monitors: list[dict] | None) -> str:
         if OUTPUT_RE.fullmatch(requested) is None:
             raise AgentError("usage", f"invalid output name: {requested!r}")
         return requested
-    enabled = [m for m in monitors or [] if isinstance(m.get("name"), str) and m["name"] != HEADLESS_OUTPUT
-               and not m.get("disabled")]
+    enabled = [m for m in monitors or [] if isinstance(m.get("name"), str)
+               and m["name"] not in (HEADLESS_OUTPUT, FALLBACK_OUTPUT) and not m.get("disabled")]
     internal = next((m["name"] for m in enabled if is_internal(m["name"])), None)
     if internal:
         return internal

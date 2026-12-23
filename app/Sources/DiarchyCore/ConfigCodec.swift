@@ -2,6 +2,17 @@ import Foundation
 
 public enum KVMSide: String, CaseIterable, Sendable { case left, right, top, bottom }
 
+/// How Moonlight shows the stream window (`DIARCHY_STREAM_DISPLAY`).
+public enum StreamDisplay: String, CaseIterable, Sendable { case fullscreen, borderless, windowed }
+
+/// The video codec of the stream (`DIARCHY_STREAM_CODEC`); `auto` leaves the choice to the caller.
+public enum StreamCodec: String, CaseIterable, Sendable {
+    case auto
+    case h264 = "H264"
+    case hevc = "HEVC"
+    case av1 = "AV1"
+}
+
 /// A configuration problem. `reason` is one of the canonical spec §4.5 reasons, shared with `client/diarchy-config.sh`.
 public struct ConfigError: Error, Equatable, Sendable, CustomStringConvertible {
     public let reason: String
@@ -24,11 +35,17 @@ public struct DiarchyConfig: Equatable, Sendable {
     public var kvmSide: KVMSide = .left
     /// Uppercase SHA-256 in `AA:BB:…` form; empty means unpaired.
     public var hostFingerprint: String = ""
+    /// `WIDTHxHEIGHT`, or `auto` for the native pixels of the Mac's screen.
     public var streamResolution: String = "1920x1080"
     public var streamFPS: Int = 60
     public var streamOverlay: Bool = false
     /// `auto`, or the Hyprland connector name the host captures (for example `DP-1`).
     public var streamOutput: String = "auto"
+    public var streamDisplay: StreamDisplay = .fullscreen
+    public var streamAudio: Bool = true
+    public var streamCodec: StreamCodec = .auto
+    /// Whether clipboard and files cross between the two machines.
+    public var linkEnabled: Bool = true
 
     public init(sshUser: String, lanHost: String = "", tailscaleHost: String = "") {
         self.sshUser = sshUser
@@ -129,6 +146,9 @@ public enum ConfigCodec {
         return out
     }
 
+    /// Every key `render` writes.
+    static var keys: [String] { ConfigKey.allCases.map(\.rawValue) }
+
     private static func isKeyByte(_ byte: UInt8) -> Bool {
         (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
             || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
@@ -150,6 +170,10 @@ private enum ConfigKey: String, CaseIterable {
     case streamFPS = "DIARCHY_STREAM_FPS"
     case streamOverlay = "DIARCHY_STREAM_OVERLAY"
     case streamOutput = "DIARCHY_STREAM_OUTPUT"
+    case streamDisplay = "DIARCHY_STREAM_DISPLAY"
+    case streamAudio = "DIARCHY_STREAM_AUDIO"
+    case streamCodec = "DIARCHY_STREAM_CODEC"
+    case link = "DIARCHY_LINK"
 }
 
 /// The textual form of a configuration: parse fills it from the file, `DiarchyConfig` converts into it for
@@ -172,6 +196,10 @@ private struct ConfigValues {
         self[.streamFPS] = String(config.streamFPS)
         self[.streamOverlay] = config.streamOverlay ? "1" : "0"
         self[.streamOutput] = config.streamOutput
+        self[.streamDisplay] = config.streamDisplay.rawValue
+        self[.streamAudio] = config.streamAudio ? "1" : "0"
+        self[.streamCodec] = config.streamCodec.rawValue
+        self[.link] = config.linkEnabled ? "1" : "0"
     }
 
     subscript(key: ConfigKey) -> String {
@@ -185,6 +213,7 @@ private struct ConfigValues {
         let defaults: [(ConfigKey, String)] = [
             (.sshPort, "22"), (.kvmSide, "left"), (.streamResolution, "1920x1080"),
             (.streamFPS, "60"), (.streamOverlay, "0"), (.streamOutput, "auto"),
+            (.streamDisplay, "fullscreen"), (.streamAudio, "1"), (.streamCodec, "auto"), (.link, "1"),
         ]
         for (key, value) in defaults where result[key].isEmpty {
             result[key] = value
@@ -197,9 +226,16 @@ private struct ConfigValues {
         let userPattern = /[a-z_][a-z0-9_-]{0,31}/
         let hostPattern = /[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?/
         let fingerprintPattern = /([0-9A-F]{2}:){31}[0-9A-F]{2}/
-        let resolutionPattern = /[0-9]{3,4}x[0-9]{3,4}/
+        let resolutionPattern = /auto|[0-9]{3,4}x[0-9]{3,4}/
         let outputPattern = /[A-Za-z0-9-]{1,32}/
         func invalid(_ key: ConfigKey) -> ConfigError { ConfigError(reason: "\(key.rawValue) is invalid") }
+        func flag(_ key: ConfigKey) throws(ConfigError) -> Bool {
+            switch self[key] {
+            case "0": return false
+            case "1": return true
+            default: throw invalid(key)
+            }
+        }
 
         let user = self[.sshUser]
         guard !user.isEmpty else { throw ConfigError(reason: "\(ConfigKey.sshUser.rawValue) is required") }
@@ -246,15 +282,18 @@ private struct ConfigValues {
         }
         config.streamFPS = fps
 
-        switch self[.streamOverlay] {
-        case "0": config.streamOverlay = false
-        case "1": config.streamOverlay = true
-        default: throw invalid(.streamOverlay)
-        }
+        config.streamOverlay = try flag(.streamOverlay)
 
         let output = self[.streamOutput]
         guard output.wholeMatch(of: outputPattern) != nil else { throw invalid(.streamOutput) }
         config.streamOutput = output
+
+        guard let display = StreamDisplay(rawValue: self[.streamDisplay]) else { throw invalid(.streamDisplay) }
+        config.streamDisplay = display
+        config.streamAudio = try flag(.streamAudio)
+        guard let codec = StreamCodec(rawValue: self[.streamCodec]) else { throw invalid(.streamCodec) }
+        config.streamCodec = codec
+        config.linkEnabled = try flag(.link)
 
         guard !lan.isEmpty || !tailscale.isEmpty else {
             throw ConfigError(

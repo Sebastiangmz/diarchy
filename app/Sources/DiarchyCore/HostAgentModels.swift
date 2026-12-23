@@ -143,6 +143,77 @@ public struct ProbeResult: Equatable, Sendable, Decodable {
     }
 }
 
+/// A video mode: `WIDTHxHEIGHT` at a frame rate.
+public struct StreamMode: Equatable, Sendable {
+    public var width: Int
+    public var height: Int
+    public var fps: Int
+
+    public init(width: Int, height: Int, fps: Int) {
+        self.width = width
+        self.height = height
+        self.fps = fps
+    }
+
+    public var resolution: String { "\(width)x\(height)" }
+}
+
+/// The scales the host accepts for its virtual display.
+public enum HostScale: String, Equatable, Sendable {
+    case x1 = "1"
+    case x125 = "1.25"
+    case x150 = "1.5"
+    case x160 = "1.6"
+    case x200 = "2"
+
+    private var percent: Int {
+        switch self {
+        case .x1: 100
+        case .x125: 125
+        case .x150: 150
+        case .x160: 160
+        case .x200: 200
+        }
+    }
+
+    /// Whether `pixels` divided by this scale is a whole number, which the compositor needs on both sides.
+    func divides(_ pixels: Int) -> Bool { (pixels * 100).isMultiple(of: percent) }
+}
+
+/// The flags of `diarchy-host stream start`; a `nil` value leaves the host's default.
+public struct StreamStartOptions: Equatable, Sendable {
+    /// `auto`, `virtual`, or a connector name.
+    public var output: String
+    public var mode: StreamMode?
+    public var scale: HostScale?
+    public var audio: Bool?
+
+    public init(output: String, mode: StreamMode? = nil, scale: HostScale? = nil, audio: Bool? = nil) {
+        self.output = output
+        self.mode = mode
+        self.scale = scale
+        self.audio = audio
+    }
+}
+
+/// What `diarchy-host stream start` started.
+public struct StreamStartResult: Equatable, Sendable {
+    public var encoder: String?
+    /// The codecs the host's encoder offers, in Sunshine's lower-case names (`h264`, `hevc`, `av1`).
+    public var codecs: [String]
+    /// The connector being captured.
+    public var output: String
+    /// What the host's own check found wrong with the stream it started; an older agent does not say.
+    public var warning: String?
+
+    public init(encoder: String?, codecs: [String], output: String, warning: String? = nil) {
+        self.encoder = encoder
+        self.codecs = codecs
+        self.output = output
+        self.warning = warning
+    }
+}
+
 /// One Hyprland monitor from `diarchy-host report`.
 public struct HostMonitor: Equatable, Sendable, Decodable {
     public var name: String

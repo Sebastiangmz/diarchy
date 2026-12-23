@@ -91,7 +91,8 @@ The app does these steps for you in the setup checklist. This section shows them
    - installs the agent in `~/.local/share/diarchy/agent` and `~/.local/bin/diarchy-host`;
    - runs `diarchy-host probe` and stops if the platform is not supported or a required action is pending;
    - installs Lan Mouse 0.11.0 and the clipboard and file portal tools, each with a pinned SHA-256 check;
-   - with `--with-streaming`, installs Sunshine and the `diarchy-sunshine` and `diarchy-display` user units.
+   - with `--with-streaming`, or when Diarchy already installed Streaming on this host, installs or upgrades Sunshine and
+     the `diarchy-sunshine` and `diarchy-display` user units.
 5. Run the commands that `diarchy-host probe` prints for pending steps, if any. Typical ones are a udev rule for
    `/dev/uinput` and a logind drop-in so closing the lid does not suspend a laptop host. Read each command before you run it.
 6. Check the host. Run `~/.local/bin/diarchy-kvm-host-doctor` (installed in all cases). `~/.local/bin/diarchy-host-doctor <mac-address>`
@@ -100,16 +101,25 @@ The app does these steps for you in the setup checklist. This section shows them
    Streaming pairing uses a PIN in Moonlight.
 
 Install notes:
-- The installer refuses to run while `diarchy-sunshine.service` is active. Stop Streaming first (`diarchy-host stream stop`).
+- The installer refuses to install or upgrade Streaming while it runs, before it changes anything. Stop Streaming first
+  (`diarchy-host stream stop`).
+- If a run does not finish, `diarchy-host version` ends in `+incomplete` and the app offers the install again.
 - If the installer replaces `~/.local/bin/sunshine`, `~/.config/sunshine/apps.json` or `~/.local/bin/lan-mouse`, it first saves a
   copy named `<file>.diarchy-backup-<UTC stamp>`.
+- Streaming needs Sunshine's ports: TCP 47984, 47989, 47990, 48010 and UDP 47998-48000. They lie in Linux's default range
+  for outgoing connections, so another program can get one and Streaming then fails to start. The probe step
+  `reserve-stream-ports` prints a command (needs root) that reserves them once, also after a reboot.
+- Wi-Fi power saving on the host can lose the audio packets of a stream (seen with an Intel AX211). The probe step
+  `wifi-power-save` prints a command that turns it off for the current network, without root; it costs a little battery.
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.
   The Mac installer removes old `homelab-*` commands and old Home Lab apps in the same way.
 - One host can pair with more than one Mac. A new authorization keeps the earlier ones. To remove a Mac, see
-  "Remove an old Mac from the host" in [uninstall.md](uninstall.md).
+  "Remove an old Mac from the host" in [uninstall.md](uninstall.md). Clipboard and files work with one Mac at a time for each
+  user account on the host: the Mac that connects last takes them over.
 
 On the Mac, the setup checklist also runs `client/install-lan-mouse.sh` (Lan Mouse app), `client/install-clipboard-file-transfer.sh`
-(clipboard bridge, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.1.0).
+(the clipboard and file link, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.2.0).
+Copied text and images cross in both directions in every mode; items that a password manager marks as secret do not.
 Grant Accessibility to Lan Mouse in System Settings, then Privacy & Security, when the checklist asks for it.
 
 ## d. Tailscale (optional)
@@ -119,6 +129,8 @@ Diarchy works on a LAN. Tailscale adds a route that works from another network.
 1. Install Tailscale on the Mac and on the host, and sign in on both. Diarchy does not install Tailscale.
 2. In Diarchy Settings, Connection, set the Tailscale address of the host (for example `100.64.0.10`) next to the LAN address.
    Diarchy tries the LAN address first and then the Tailscale address.
+   Some Wi-Fi networks lose the voice traffic class, which Moonlight uses for audio; a stream over such a LAN ends after
+   a few seconds. Streaming then uses the Tailscale address. `diarchy-stream --diagnose` shows `reason=voice-class-lost`.
 3. On a host with `ufw`, allow Lan Mouse on the Tailscale interface. The probe prints the exact command.
    It opens UDP port 4242 to every device in your tailnet. Lan Mouse still needs the paired certificate.
 

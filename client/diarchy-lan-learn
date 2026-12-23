@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# diarchy-lan-learn
+# Ask the host for its current LAN addresses and keep them in <config dir>/lan-hosts for route selection.
+# Prints changed=0 or changed=1. A failure leaves the file as it was.
+set -euo pipefail
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+route_sh=${DIARCHY_ROUTE_SH:-$script_dir/diarchy-route.sh}
+python_bin=${PYTHON_BIN:-python3}
+
+fail() {
+  printf 'diarchy-lan-learn: %s\n' "$1" >&2
+  exit 1
+}
+
+if [[ $# -gt 0 ]]; then
+  printf 'diarchy-lan-learn: usage: diarchy-lan-learn\n' >&2
+  exit 64
+fi
+[[ -r "$route_sh" ]] || fail "cannot read route library: $route_sh"
+# shellcheck source=diarchy-route.sh
+source "$route_sh"
+
+# The agent answers a refusal with a JSON envelope and a nonzero status, so the reply decides.
+reply=$("$script_dir/diarchy-ssh" -- '~/.local/bin/diarchy-host' addresses </dev/null) || true
+
+# Prints the hosts to keep, one per line: addresses first, then the mDNS name, at most 8.
+read_reply='
+import ipaddress, json, re, sys
+
+def give_up(reason):
+    sys.exit("diarchy-lan-learn: could not ask the host for its addresses: " + reason)
+
+try:
+    body = json.load(sys.stdin)
+    if not body["ok"]:
+        give_up(body["error"]["message"] + " (update the host from Diarchy)")
+    entries, mdns = body["addresses"], body["mdns"]
+    hosts = []
+    for entry in entries:
+        try:
+            address = str(ipaddress.IPv4Address(entry["ipv4"]))
+        except ValueError:
+            continue
+        if address not in hosts:
+            hosts.append(address)
+except (ValueError, KeyError, TypeError):
+    give_up("no usable answer")
+if not (isinstance(mdns, str) and re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", mdns)):
+    mdns = None
+print("\n".join(hosts[:7] + [mdns] if mdns else hosts[:8]))
+'
+hosts=$(printf '%s' "$reply" | "$python_bin" -c "$read_reply") || exit 1
+
+target=$(diarchy_lan_hosts_path)
+if [[ -z "$hosts" ]] || { [[ -f "$target" ]] && [[ "$(cat -- "$target")" == "$hosts" ]]; }; then
+  printf 'changed=0\n'
+  exit 0
+fi
+
+stage=
+trap '[[ -z "$stage" ]] || rm -f -- "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# mktemp creates the file with mode 0600.
+stage=$(mktemp "$target.XXXXXX") || fail "cannot write $target"
+printf '%s\n' "$hosts" >"$stage" || fail "cannot write $target"
+mv -f -- "$stage" "$target" || fail "cannot write $target"
+stage=
+printf 'changed=1\n'

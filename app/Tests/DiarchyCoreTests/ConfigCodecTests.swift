@@ -16,6 +16,10 @@ DIARCHY_STREAM_RESOLUTION=1920x1080
 DIARCHY_STREAM_FPS=60
 DIARCHY_STREAM_OVERLAY=0
 DIARCHY_STREAM_OUTPUT=auto
+DIARCHY_STREAM_DISPLAY=fullscreen
+DIARCHY_STREAM_AUDIO=1
+DIARCHY_STREAM_CODEC=auto
+DIARCHY_LINK=1
 
 """
 
@@ -78,13 +82,22 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         #expect(config.hostKeyAlias == "")
         #expect(config.hostFingerprint == "")
         #expect(config.lanHost == "")
+        #expect(config.streamDisplay == .fullscreen)
+        #expect(config.streamAudio == true)
+        #expect(config.streamCodec == .auto)
+        #expect(config.linkEnabled == true)
     }
 
     @Test func emptyValuesFallBackToDefaultsLikeBash() throws {
         let config = try parsed(file([
             "DIARCHY_SSH_PORT": "", "DIARCHY_KVM_SIDE": "", "DIARCHY_STREAM_RESOLUTION": "",
-            "DIARCHY_STREAM_FPS": "", "DIARCHY_STREAM_OVERLAY": "",
+            "DIARCHY_STREAM_FPS": "", "DIARCHY_STREAM_OVERLAY": "", "DIARCHY_STREAM_DISPLAY": "",
+            "DIARCHY_STREAM_AUDIO": "", "DIARCHY_STREAM_CODEC": "", "DIARCHY_LINK": "",
         ]))
+        #expect(config.streamDisplay == .fullscreen)
+        #expect(config.streamAudio == true)
+        #expect(config.streamCodec == .auto)
+        #expect(config.linkEnabled == true)
         #expect(config.sshPort == 22)
         #expect(config.kvmSide == .left)
         #expect(config.streamResolution == "1920x1080")
@@ -103,6 +116,10 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         config.streamFPS = 120
         config.streamOverlay = true
         config.streamOutput = "DP-1"
+        config.streamDisplay = .borderless
+        config.streamAudio = false
+        config.streamCodec = .av1
+        config.linkEnabled = false
         let text = try ConfigCodec.render(config)
         #expect(try parsed(text) == config)
         #expect(try ConfigCodec.render(parsed(text)) == text)
@@ -235,6 +252,19 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         #expect(try parsed(file(["DIARCHY_SSH_PORT": "0022"])).sshPort == 22)
     }
 
+    @Test func linkAndStreamingValuesUseTheirFileSpelling() throws {
+        for (value, display) in [("fullscreen", StreamDisplay.fullscreen), ("borderless", .borderless), ("windowed", .windowed)] {
+            #expect(try parsed(file(["DIARCHY_STREAM_DISPLAY": value])).streamDisplay == display)
+        }
+        for (value, codec) in [("auto", StreamCodec.auto), ("H264", .h264), ("HEVC", .hevc), ("AV1", .av1)] {
+            #expect(try parsed(file(["DIARCHY_STREAM_CODEC": value])).streamCodec == codec)
+        }
+        #expect(try parsed(file(["DIARCHY_STREAM_AUDIO": "0"])).streamAudio == false)
+        #expect(try parsed(file(["DIARCHY_LINK": "0"])).linkEnabled == false)
+        #expect(try parsed(file(["DIARCHY_STREAM_RESOLUTION": "auto"])).streamResolution == "auto")
+        #expect(try parsed(file(["DIARCHY_STREAM_OUTPUT": "virtual"])).streamOutput == "virtual")
+    }
+
     // MARK: Derived values
 
     @Test func effectiveHostKeyAliasPrecedence() {
@@ -286,6 +316,10 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         DIARCHY_STREAM_FPS=60
         DIARCHY_STREAM_OVERLAY=0
         DIARCHY_STREAM_OUTPUT=auto
+        DIARCHY_STREAM_DISPLAY=fullscreen
+        DIARCHY_STREAM_AUDIO=1
+        DIARCHY_STREAM_CODEC=auto
+        DIARCHY_LINK=1
 
         """)
         #expect(text.hasSuffix("\n"))
@@ -304,7 +338,7 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         var config = DiarchyConfig(sshUser: "alice", lanHost: "192.0.2.10")
         config.streamOutput = "eDP-1"
         let text = try ConfigCodec.render(config)
-        #expect(text.hasSuffix("DIARCHY_STREAM_OUTPUT=eDP-1\n"))
+        #expect(text.contains("\nDIARCHY_STREAM_OUTPUT=eDP-1\n"))
         #expect(try parsed(text).streamOutput == "eDP-1")
     }
 
@@ -401,5 +435,9 @@ private func invalidValueCases() -> [ValueCase] {
     add("DIARCHY_STREAM_FPS", ["29", "241", "6o", "-60", "99999999999999999999", "029", "0300", "abc", "0", "0060"])
     add("DIARCHY_STREAM_OVERLAY", ["2", "true", "01"])
     add("DIARCHY_STREAM_OUTPUT", ["DP 1", "DP_1", String(repeating: "a", count: 33), "-é"])
+    add("DIARCHY_STREAM_DISPLAY", ["full", "Windowed", "borderless "])
+    add("DIARCHY_STREAM_AUDIO", ["2", "true", "01"])
+    add("DIARCHY_STREAM_CODEC", ["hevc", "h264", "Auto", "VP9"])
+    add("DIARCHY_LINK", ["2", "yes", "01"])
     return cases
 }

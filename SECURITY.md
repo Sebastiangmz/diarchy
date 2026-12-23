@@ -15,7 +15,7 @@ This is a small volunteer project. We aim to answer within 7 days. We cannot pro
 - The Diarchy menu-bar app.
 - The host agent (`diarchy-host`) and its systemd user units.
 - The install scripts in `client/` and `host/`.
-- The clipboard bridge and the file portal.
+- The clipboard and file link.
 
 ## Out of scope
 

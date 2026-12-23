@@ -18,8 +18,6 @@ INSTALL_BIN=${INSTALL_BIN:-/usr/bin/install}
 MV_BIN=${MV_BIN:-/bin/mv}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 ATOMIC_APP_REPLACE_BIN=${ATOMIC_APP_REPLACE_BIN:-}
-PBCOPY_BIN=${PBCOPY_BIN:-/usr/bin/pbcopy}
-PBPASTE_BIN=${PBPASTE_BIN:-/usr/bin/pbpaste}
 SSH_BIN=${SSH_BIN:-/usr/bin/ssh}
 RSYNC_BIN=${RSYNC_BIN:-/usr/bin/rsync}
 
@@ -65,6 +63,8 @@ Diarchy clipboard/file-transfer client installation plan
 - Install private drop folders under ~/Drop
 - Install ~/Applications/Diarchy Drop.app with bundle id $DROP_BUNDLE_ID
 - Compile and install ~/Applications/Diarchy File Portal.app with bundle id $FILE_PORTAL_BUNDLE_ID
+- Compile and install ~/.local/bin/diarchy-pasteboard
+- Install ~/.local/bin/diarchy-link, and restart the clipboard and file portals when they are running
 - Install ~/.local/bin/diarchy-file-portal-receiver
 - Install ~/.local/bin/diarchy-file-portal-send
 EOF
@@ -75,8 +75,6 @@ fi
 
 [[ "$("$UNAME_BIN" -s)" == Darwin ]] || fail "client installer requires macOS"
 for command in \
-  "$PBCOPY_BIN" \
-  "$PBPASTE_BIN" \
   "$SSH_BIN" \
   "$RSYNC_BIN" \
   "$OSACOMPILE_BIN" \
@@ -133,10 +131,14 @@ fi
 for path in \
   "$BIN_DIR/diarchy-clipboard-bridge" \
   "$BIN_DIR/diarchy-kvm" \
+  "$BIN_DIR/diarchy-link" \
+  "$BIN_DIR/diarchy-pasteboard" \
   "$BIN_DIR/diarchy-file" \
   "$BIN_DIR/diarchy-route.sh" \
   "$BIN_DIR/diarchy-config.sh" \
   "$BIN_DIR/diarchy-ssh" \
+  "$BIN_DIR/diarchy-lan-learn" \
+  "$BIN_DIR/diarchy-terminal" \
   "$BIN_DIR/diarchy-host-key" \
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" \
   "$BIN_DIR/diarchy-file-portal-receiver" \
@@ -153,18 +155,37 @@ stage_parent=
 drop_stage_app=
 file_portal_stage_app=
 compiled_file_portal_bin="$work_dir/diarchy-file-portal"
+compiled_pasteboard_bin="$work_dir/diarchy-pasteboard"
 atomic_replace_helper="$work_dir/atomic-app-replace.py"
 lock_dir="$APPLICATIONS_DIR/.Diarchy Drop.install.lock"
 commit_started=0
 lock_taken=0
+link_was_on=0
+
+# The clipboard bridge and file portals of this installation, for `diarchy-link`.
+link_env=(
+  "CLIPBOARD_BRIDGE_BIN=$BIN_DIR/diarchy-clipboard-bridge"
+  "PASTEBOARD_BIN=$BIN_DIR/diarchy-pasteboard"
+  "FILE_PORTAL_APP=$FILE_PORTAL_APP"
+  "FILE_PORTAL_RECEIVER_BIN=$BIN_DIR/diarchy-file-portal-receiver"
+  "FILE_PORTAL_SENDER_BIN=$BIN_DIR/diarchy-file-portal-send"
+)
+
+start_link() {
+  [[ -x "$BIN_DIR/diarchy-link" ]] && env "${link_env[@]}" "$BIN_DIR/diarchy-link" on >/dev/null
+}
 
 owned_paths=(
   "$BIN_DIR/diarchy-clipboard-bridge"
   "$BIN_DIR/diarchy-kvm"
+  "$BIN_DIR/diarchy-link"
+  "$BIN_DIR/diarchy-pasteboard"
   "$BIN_DIR/diarchy-file"
   "$BIN_DIR/diarchy-route.sh"
   "$BIN_DIR/diarchy-config.sh"
   "$BIN_DIR/diarchy-ssh"
+  "$BIN_DIR/diarchy-lan-learn"
+  "$BIN_DIR/diarchy-terminal"
   "$BIN_DIR/diarchy-host-key"
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"
   "$BIN_DIR/diarchy-file-portal-receiver"
@@ -200,6 +221,9 @@ cleanup() {
   set +e
   if (( commit_started )) && (( rc != 0 )); then
     restore_backup
+  fi
+  if (( link_was_on )) && (( rc != 0 )) && ! start_link; then
+    printf '[warn] The clipboard and file portals were stopped; switch Diarchy off and on again\n' >&2
   fi
   release_lock
   if [[ -n "$stage_parent" ]]; then
@@ -316,12 +340,26 @@ fi
 "$CODESIGN_BIN" --force --deep --sign - "$drop_stage_app"
 [[ "$(bundle_id "$drop_stage_app")" == "$DROP_BUNDLE_ID" ]] || fail "compiled drop bundle identity is unexpected"
 build_file_portal_app
+"$SWIFTC_BIN" -O -framework AppKit "$SOURCE_DIR/diarchy-pasteboard.swift" -o "$compiled_pasteboard_bin"
+# Stop a running link (also one that `diarchy-kvm` of an earlier version started) before its files change.
+link_status=$(env "${link_env[@]}" "$SOURCE_DIR/diarchy-link" status || true)
+case $link_status in
+  "Diarchy Link: off "*|"Diarchy Link: absent "*) ;;
+  *)
+    link_was_on=1
+    env "${link_env[@]}" "$SOURCE_DIR/diarchy-link" off >/dev/null
+    ;;
+esac
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-clipboard-bridge" "$BIN_DIR/diarchy-clipboard-bridge"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-kvm" "$BIN_DIR/diarchy-kvm"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-link" "$BIN_DIR/diarchy-link"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$compiled_pasteboard_bin" "$BIN_DIR/diarchy-pasteboard"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-file" "$BIN_DIR/diarchy-file"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-route.sh" "$BIN_DIR/diarchy-route.sh"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-config.sh" "$BIN_DIR/diarchy-config.sh"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-ssh" "$BIN_DIR/diarchy-ssh"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-lan-learn" "$BIN_DIR/diarchy-lan-learn"
+DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-terminal" "$BIN_DIR/diarchy-terminal"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-host-key" "$BIN_DIR/diarchy-host-key"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-clipboard-file-transfer-client-doctor" \
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"
@@ -344,3 +382,10 @@ rm -rf "$work_dir"
 printf '[ok] Installed Diarchy clipboard/file-transfer client tools\n'
 printf '[ok] Installed Diarchy Drop at %s\n' "$DROP_APP"
 printf '[ok] Installed Diarchy File Portal at %s\n' "$FILE_PORTAL_APP"
+if (( link_was_on )); then
+  if start_link; then
+    printf '[ok] Restarted the clipboard and file portals\n'
+  else
+    printf '[warn] The clipboard and file portals did not start again; switch Diarchy off and on again\n' >&2
+  fi
+fi

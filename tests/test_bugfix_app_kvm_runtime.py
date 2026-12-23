@@ -92,7 +92,7 @@ class SpecialHomeTests(unittest.TestCase):
             status = subprocess.run(
                 [str(KVM), "status"], env=env, text=True, capture_output=True, check=False, timeout=30
             )
-            self.assertIn("Diarchy KVM: degraded", status.stdout)
+            self.assertIn("Diarchy KVM: enabled", status.stdout)
             off = subprocess.run(
                 [str(KVM), "off"], env=env, text=True, capture_output=True, check=False, timeout=30
             )

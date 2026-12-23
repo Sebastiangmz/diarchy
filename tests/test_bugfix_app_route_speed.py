@@ -14,18 +14,8 @@ TAILSCALE_HOST = "100.64.0.10"
 
 # Fake tools wait as long as the real ones would for an unreachable host.
 FAKE_PING = """#!/usr/bin/env python3
-import sys, time
-args = sys.argv[1:]
-count = int(args[args.index('-c') + 1]) if '-c' in args else 1_000_000
-host = args[-1]
-open(sys.argv[0] + '.log', 'a').write(' '.join(args) + '\\n')
-if host != '100.64.0.10':
-    time.sleep(count)
-    print(f'{count} packets transmitted, 0 packets received, 100.0% packet loss')
-    raise SystemExit(2)
-for i in range(count):
-    print(f'64 bytes from {host}: icmp_seq={i} ttl=64 time=20.0 ms')
-print(f'{count} packets transmitted, {count} packets received, 0% packet loss')
+import sys
+open(sys.argv[0] + '.log', 'a').write(' '.join(sys.argv[1:]) + '\\n')
 """
 FAKE_NC = """#!/usr/bin/env python3
 import sys, time
@@ -82,9 +72,7 @@ class RouteSpeedTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("route=tailscale", result.stderr)
             self.assertLess(elapsed, 3.0)
-            ping_log = temp / "ping.log"
-            for line in ping_log.read_text().splitlines() if ping_log.exists() else []:
-                self.assertIn("-c 1 ", line + " ")
+            self.assertFalse((temp / "ping.log").exists(), "the selection must not ping")
 
 
 if __name__ == "__main__":

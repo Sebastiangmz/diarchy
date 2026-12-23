@@ -6,18 +6,15 @@ APPLICATIONS_DIR=${APPLICATIONS_DIR:-"$HOME/Applications"}
 DROP_APP=${DIARCHY_DROP_APP:-"$APPLICATIONS_DIR/Diarchy Drop.app"}
 FILE_PORTAL_APP=${DIARCHY_FILE_PORTAL_APP:-"$APPLICATIONS_DIR/Diarchy File Portal.app"}
 PLIST_BUDDY_BIN=${PLIST_BUDDY_BIN:-/usr/libexec/PlistBuddy}
-PING_BIN=${PING_BIN:-/sbin/ping}
 ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
 SSH_BIN=${SSH_BIN:-/usr/bin/ssh}
 RSYNC_BIN=${RSYNC_BIN:-rsync}
-PBCOPY_BIN=${PBCOPY_BIN:-/usr/bin/pbcopy}
-PBPASTE_BIN=${PBPASTE_BIN:-/usr/bin/pbpaste}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
 EXPECTED_FILE_PORTAL_ID=dev.sebastiangmz.diarchy-file-portal
-EXPECTED_ROUTE_SHA256=0f401f233fc4ab18ae154c15b57711e027f8caabdb4eebef25e38ba0f42a03a5
+EXPECTED_ROUTE_SHA256=7075c4ebf5236d4f58551d1d3f1e701b023231b4ded652d4377d7fc4fab76afd
 failures=0
 
 ok() { printf '[ok] %s\n' "$1"; }
@@ -127,16 +124,18 @@ route_digest_is_reviewed() {
   [[ "$actual" == "$EXPECTED_ROUTE_SHA256" ]]
 }
 
-check_command_available "$PBCOPY_BIN" "pbcopy"
-check_command_available "$PBPASTE_BIN" "pbpaste"
 check_command_available "$SSH_BIN" "ssh"
 check_command_available "$RSYNC_BIN" "rsync"
 check_python_version
 check_executable "$BIN_DIR/diarchy-clipboard-bridge" "Clipboard bridge"
+check_executable "$BIN_DIR/diarchy-pasteboard" "Pasteboard helper"
+check_executable "$BIN_DIR/diarchy-link" "Link command"
 check_executable "$BIN_DIR/diarchy-file" "File transfer command"
 check_executable "$BIN_DIR/diarchy-route.sh" "Route contract"
 check_executable "$BIN_DIR/diarchy-config.sh" "Config loader"
 check_executable "$BIN_DIR/diarchy-ssh" "SSH wrapper"
+check_executable "$BIN_DIR/diarchy-lan-learn" "LAN address learner"
+check_executable "$BIN_DIR/diarchy-terminal" "Host terminal"
 check_executable "$BIN_DIR/diarchy-host-key" "Host key tool"
 check_executable "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" "Client doctor"
 check_executable "$BIN_DIR/diarchy-file-portal-receiver" "File portal receiver"

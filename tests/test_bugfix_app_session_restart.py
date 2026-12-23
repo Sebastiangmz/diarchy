@@ -2,20 +2,11 @@ from __future__ import annotations
 
 import runpy
 import threading
-import types
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIVER = ROOT / "client" / "diarchy-file-portal-receiver"
-BRIDGE = ROOT / "client" / "diarchy-clipboard-bridge"
-
-
-def load_bridge() -> types.ModuleType:
-    source = BRIDGE.read_text().split("# PYTHON_MODULE_START\n", 1)[1]
-    module = types.ModuleType("diarchy_clipboard_bridge")
-    exec(compile(source, str(BRIDGE), "exec"), module.__dict__)
-    return module
 
 
 class Clock:
@@ -27,7 +18,7 @@ class Clock:
 
 
 class SuperviseContract:
-    """Both long ssh sessions restart on exit with a capped exponential backoff."""
+    """The portal ssh session restarts on exit with a capped exponential backoff."""
 
     def supervise(self):
         raise NotImplementedError
@@ -77,11 +68,6 @@ class SuperviseContract:
 class ReceiverSuperviseTests(SuperviseContract, unittest.TestCase):
     def supervise(self):
         return runpy.run_path(str(RECEIVER))["supervise"]
-
-
-class BridgeSuperviseTests(SuperviseContract, unittest.TestCase):
-    def supervise(self):
-        return load_bridge().supervise
 
 
 if __name__ == "__main__":

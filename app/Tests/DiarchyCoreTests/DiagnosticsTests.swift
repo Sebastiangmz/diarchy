@@ -27,6 +27,9 @@ private struct Rig {
     /// Each doctor prints `<name> ok` and the probe returns the `probeFull` envelope, unless an earlier rule matches.
     func allSucceed() {
         for name in doctors { runner.when(name, [], return: ok("\(name) ok\n")) }
+        runner.when(
+            "diarchy-link", ["status"],
+            return: ok("Diarchy Link: connecting (clipboard: connecting, files: connecting)\n", exit: 1))
         runner.when("diarchy-ssh", probeArguments, return: ok(Fixtures.probeFull + "\n"))
     }
 
@@ -42,8 +45,9 @@ private struct Rig {
         let report = await rig.diagnostics.run()
         #expect(rig.headings(report) == [
             "== diarchy-kvm-client-doctor ==", "== diarchy-clipboard-file-transfer-client-doctor ==",
-            "== diarchy-client-doctor ==", "== diarchy-host probe ==",
+            "== diarchy-client-doctor ==", "== diarchy-link status ==", "== diarchy-host probe ==",
         ])
+        #expect(report.contains("Diarchy Link: connecting"))
         #expect(report.contains("diarchy-kvm-client-doctor ok"))
         #expect(report.contains(Fixtures.probeFull))
     }
@@ -53,10 +57,14 @@ private struct Rig {
         rig.allSucceed()
         _ = await rig.diagnostics.run()
         let calls = rig.runner.calls
-        #expect(calls.map(\.executable) == doctors.map { "/tmp/diarchy home/.local/bin/\($0)" } + ["/tmp/diarchy home/.local/bin/diarchy-ssh"])
+        #expect(
+            calls.map(\.executable)
+                == (doctors + ["diarchy-link", "diarchy-ssh"]).map { "/tmp/diarchy home/.local/bin/\($0)" })
         #expect(calls.prefix(3).allSatisfy { $0.arguments.isEmpty && $0.timeout == 20 })
-        #expect(calls[3].arguments == probeArguments)
-        #expect(calls[3].timeout == 15)
+        #expect(calls[3].arguments == ["status"])
+        #expect(calls[3].timeout == 20)
+        #expect(calls[4].arguments == probeArguments)
+        #expect(calls[4].timeout == 15)
     }
 
     @Test func stdoutStderrAndTheExitCodeOfEachDoctorAreIncluded() async {
@@ -76,7 +84,7 @@ private struct Rig {
         rig.runner.when(doctors[1], [], return: .failure(.timedOut(command: doctors[1])))
         rig.allSucceed()
         let report = await rig.diagnostics.run()
-        #expect(rig.headings(report).count == 4)
+        #expect(rig.headings(report).count == 5)
         let middle = report.components(separatedBy: "== diarchy-clipboard-file-transfer-client-doctor ==")[1]
             .components(separatedBy: "== diarchy-client-doctor ==")[0]
         #expect(middle.contains("Error: diarchy-clipboard-file-transfer-client-doctor did not respond in time"))
@@ -91,7 +99,7 @@ private struct Rig {
         rig.allSucceed()
         let report = await rig.diagnostics.run()
         #expect(report.contains("Error: No such file or directory"))
-        #expect(rig.headings(report).count == 4)
+        #expect(rig.headings(report).count == 5)
         #expect(report.contains("diarchy-client-doctor ok"))
     }
 
@@ -133,7 +141,7 @@ private struct Rig {
         let rig = Rig(installed: { !$0.hasSuffix(doctors[0]) && !$0.hasSuffix(doctors[2]) })
         rig.allSucceed()
         let report = await rig.diagnostics.run()
-        #expect(rig.headings(report).count == 4)
+        #expect(rig.headings(report).count == 5)
         #expect(report.contains("diarchy-kvm-client-doctor: not installed on this Mac"))
         #expect(report.contains(
             "diarchy-client-doctor: not installed (streaming is not installed)"))

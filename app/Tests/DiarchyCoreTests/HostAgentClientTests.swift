@@ -74,7 +74,7 @@ import Testing
             name: "stream start", words: ["stream", "start", "--output", "auto"], stdout: Fixtures.streamStart,
             timeout: 30
         ) {
-            try await $0.streamStart(output: "auto")
+            try await $0.streamStart(StreamStartOptions(output: "auto"))
         },
         ArgvCase(name: "stream stop", words: ["stream", "stop"], stdout: Fixtures.streamStop) {
             try await $0.streamStop()
@@ -111,13 +111,25 @@ import Testing
         #expect(pairRunner.calls.first?.timeout == 7)
         let startRunner = FakeCommandRunner()
         startRunner.when({ _ in true }, return: .success(CommandResult(exitCode: 0, stdout: Fixtures.streamStart + "\n")))
-        try await HostAgentClient(runner: startRunner, paths: Self.paths, timeout: 3, startTimeout: 5).streamStart(output: "auto")
+        try await HostAgentClient(runner: startRunner, paths: Self.paths, timeout: 3, startTimeout: 5).streamStart(StreamStartOptions(output: "auto"))
         #expect(startRunner.calls.first?.timeout == 5)
     }
 
     static let badIPs: [String] = [
         "192.0.2.999", "abc", "192.0.2", "192.0.2.5.6", "192.0.2.05", "", "192.0.2.5; id", "::1", "1.2.3.-4",
     ]
+
+    @Test(arguments: [
+        ("", String?.none), (#","warning":null"#, nil), (#","warning":"Frame capture failed""#, "Frame capture failed"),
+    ])
+    func streamStartReadsTheHostsWarningWhenItHasOne(field: String, warning: String?) async throws {
+        let runner = FakeCommandRunner()
+        let envelope = String(Fixtures.streamStart.dropLast()) + field + "}\n"
+        runner.when({ _ in true }, return: .success(CommandResult(exitCode: 0, stdout: envelope)))
+        let result = try await HostAgentClient(runner: runner, paths: Self.paths)
+            .streamStart(StreamStartOptions(output: "auto"))
+        #expect(result.warning == warning)
+    }
 
     @Test(arguments: badIPs)
     func malformedControllerIPOmitsTheFlag(_ ip: String) async throws {
@@ -253,7 +265,7 @@ import Testing
             return
         }
         let (stream, _) = fixture(Fixtures.streamStart.replacingOccurrences(of: inactive, with: #""service_active":false"#))
-        let streamError = await failure { () async throws(HostAgentError) in try await stream.streamStart(output: "auto") }
+        let streamError = await failure { () async throws(HostAgentError) in try await stream.streamStart(StreamStartOptions(output: "auto")) }
         guard case .malformedOutput = streamError else {
             Issue.record("expected malformedOutput, got \(String(describing: streamError))")
             return
@@ -673,7 +685,7 @@ import Testing
             await failure { () async throws(HostAgentError) in try await client.kvmAuthorize(fingerprint: "x") },
             await failure { () async throws(HostAgentError) in try await client.streamPair(pin: "1", name: "a") },
             await failure { () async throws(HostAgentError) in try await client.streamPair(pin: "1234", name: "a;") },
-            await failure { () async throws(HostAgentError) in try await client.streamStart(output: "DP 1") },
+            await failure { () async throws(HostAgentError) in try await client.streamStart(StreamStartOptions(output: "DP 1")) },
         ].compactMap { $0?.userMessage }
         #expect(messages.count == 4)
         #expect(Set(messages).count == 4)
@@ -696,15 +708,48 @@ import Testing
 
     @Test func streamStartSendsTheOutputFlag() async throws {
         let (client, runner) = fixture(Fixtures.streamStart)
-        try await client.streamStart(output: "DP-1")
+        try await client.streamStart(StreamStartOptions(output: "DP-1"))
         let call = try #require(runner.calls.first)
         #expect(call.arguments == Self.agent + ["stream", "start", "--output", "DP-1"])
+    }
+
+
+    @Test func streamStartSendsTheRequestedDisplayAndAudio() async throws {
+        let (client, runner) = fixture(Fixtures.streamStart)
+        try await client.streamStart(
+            StreamStartOptions(
+                output: "virtual", mode: StreamMode(width: 3024, height: 1964, fps: 120), scale: .x200, audio: false))
+        #expect(
+            runner.calls.first?.arguments
+                == Self.agent + [
+                    "stream", "start", "--output", "virtual", "--mode", "3024x1964@120", "--scale", "2",
+                    "--audio", "off",
+                ])
+    }
+
+    @Test func streamStartReturnsWhatTheHostStarted() async throws {
+        let (client, _) = fixture(Fixtures.streamStart)
+        let result = try await client.streamStart(StreamStartOptions(output: "auto"))
+        #expect(result == StreamStartResult(encoder: "vaapi", codecs: ["h264", "hevc", "av1"], output: "DIARCHY"))
+    }
+
+    @Test(arguments: [
+        StreamMode(width: 320, height: 1080, fps: 60), StreamMode(width: 1920, height: 6016, fps: 60),
+        StreamMode(width: 1920, height: 1080, fps: 300),
+    ])
+    func streamStartRefusesAModeTheHostCannotCreate(_ mode: StreamMode) async {
+        let (client, runner) = fixture(Fixtures.streamStart)
+        let error = await failure { () async throws(HostAgentError) in
+            try await client.streamStart(StreamStartOptions(output: "virtual", mode: mode))
+        }
+        #expect(error?.userMessage.contains("Settings") == true)
+        #expect(runner.calls.isEmpty)
     }
 
     @Test(arguments: ["", "DP 1", "DP_1", "a;b", "$(x)", "DP-1\nx", String(repeating: "a", count: 33)])
     func streamStartRefusesAnInvalidOutputBeforeSendingAnything(_ output: String) async {
         let (client, runner) = fixture(Fixtures.streamStart)
-        let error = await failure { () async throws(HostAgentError) in try await client.streamStart(output: output) }
+        let error = await failure { () async throws(HostAgentError) in try await client.streamStart(StreamStartOptions(output: output)) }
         guard case .invalidArgument = error else {
             Issue.record("expected invalidArgument, got \(String(describing: error))")
             return

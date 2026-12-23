@@ -90,7 +90,6 @@ class FileTransferTests(unittest.TestCase):
         return path
 
     def _write_stubs(self) -> None:
-        self._write_executable("ping", "#!/bin/sh\nprintf '4 packets transmitted, 4 packets received, 0.0%% packet loss\\n64 bytes from x: icmp_seq=1 ttl=64 time=1.0 ms\\n'\n")
         self._write_executable("route", "#!/bin/sh\nprintf ' interface: en0\\n'\n")
         self._write_executable("nc", "#!/bin/sh\nexit 0\n")
         self._write_executable(
@@ -234,7 +233,6 @@ class FileTransferTests(unittest.TestCase):
             "DIARCHY_FILE_ROUTE_SH": str(ROOT / "client" / "diarchy-route.sh"),
             "DIARCHY_CONFIG": str(self.diarchy_config),
             "DIARCHY_SSH_ALIAS": "diarchy-test",
-            "PING_BIN": str(self.bin_dir / "ping"),
             "ROUTE_BIN": str(self.bin_dir / "route"),
             "CONNECT_BIN": str(self.bin_dir / "nc"),
             "SSH_BIN": str(self.bin_dir / "ssh"),
@@ -522,7 +520,7 @@ class FileTransferTests(unittest.TestCase):
 
     def test_send_status_percent_encodes_non_utf8_bytes(self) -> None:
         result = run_file(["send", self.raw_source], "created")
-        self.assertRegex(result.stderr, r"route=lan host=192\.0\.2\.10 interface=en0 loss_pct=0\.0 median_ms=1\.000")
+        self.assertRegex(result.stderr, r"route=lan host=192\.0\.2\.10 interface=en0")
         self.assertIn("name=raw-%FF.bin", result.stdout)
         self.assertIn("status=failed", result.stdout)
         self.assertEqual(self.decode_name_field_bytes(result.stdout), [b"raw-\xff.bin"])
