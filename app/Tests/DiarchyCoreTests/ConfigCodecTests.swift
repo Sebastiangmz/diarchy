@@ -20,6 +20,7 @@ DIARCHY_STREAM_DISPLAY=fullscreen
 DIARCHY_STREAM_AUDIO=1
 DIARCHY_STREAM_CODEC=auto
 DIARCHY_LINK=1
+DIARCHY_WINDOWS=1
 
 """
 
@@ -86,18 +87,20 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         #expect(config.streamAudio == true)
         #expect(config.streamCodec == .auto)
         #expect(config.linkEnabled == true)
+        #expect(config.windowsEnabled == true)
     }
 
     @Test func emptyValuesFallBackToDefaultsLikeBash() throws {
         let config = try parsed(file([
             "DIARCHY_SSH_PORT": "", "DIARCHY_KVM_SIDE": "", "DIARCHY_STREAM_RESOLUTION": "",
             "DIARCHY_STREAM_FPS": "", "DIARCHY_STREAM_OVERLAY": "", "DIARCHY_STREAM_DISPLAY": "",
-            "DIARCHY_STREAM_AUDIO": "", "DIARCHY_STREAM_CODEC": "", "DIARCHY_LINK": "",
+            "DIARCHY_STREAM_AUDIO": "", "DIARCHY_STREAM_CODEC": "", "DIARCHY_LINK": "", "DIARCHY_WINDOWS": "",
         ]))
         #expect(config.streamDisplay == .fullscreen)
         #expect(config.streamAudio == true)
         #expect(config.streamCodec == .auto)
         #expect(config.linkEnabled == true)
+        #expect(config.windowsEnabled == true)
         #expect(config.sshPort == 22)
         #expect(config.kvmSide == .left)
         #expect(config.streamResolution == "1920x1080")
@@ -120,6 +123,7 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         config.streamAudio = false
         config.streamCodec = .av1
         config.linkEnabled = false
+        config.windowsEnabled = false
         let text = try ConfigCodec.render(config)
         #expect(try parsed(text) == config)
         #expect(try ConfigCodec.render(parsed(text)) == text)
@@ -261,6 +265,7 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         }
         #expect(try parsed(file(["DIARCHY_STREAM_AUDIO": "0"])).streamAudio == false)
         #expect(try parsed(file(["DIARCHY_LINK": "0"])).linkEnabled == false)
+        #expect(try parsed(file(["DIARCHY_WINDOWS": "0"])).windowsEnabled == false)
         #expect(try parsed(file(["DIARCHY_STREAM_RESOLUTION": "auto"])).streamResolution == "auto")
         #expect(try parsed(file(["DIARCHY_STREAM_OUTPUT": "virtual"])).streamOutput == "virtual")
     }
@@ -320,6 +325,7 @@ struct ReasonCase: Sendable, CustomTestStringConvertible {
         DIARCHY_STREAM_AUDIO=1
         DIARCHY_STREAM_CODEC=auto
         DIARCHY_LINK=1
+        DIARCHY_WINDOWS=1
 
         """)
         #expect(text.hasSuffix("\n"))
@@ -439,5 +445,6 @@ private func invalidValueCases() -> [ValueCase] {
     add("DIARCHY_STREAM_AUDIO", ["2", "true", "01"])
     add("DIARCHY_STREAM_CODEC", ["hevc", "h264", "Auto", "VP9"])
     add("DIARCHY_LINK", ["2", "yes", "01"])
+    add("DIARCHY_WINDOWS", ["2", "yes", "01"])
     return cases
 }

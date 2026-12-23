@@ -21,6 +21,7 @@ import Testing
         ("DIARCHY_STREAM_AUDIO is invalid", "Streaming audio is invalid"),
         ("DIARCHY_STREAM_CODEC is invalid", "Streaming codec is invalid"),
         ("DIARCHY_LINK is invalid", "Clipboard and files link is invalid"),
+        ("DIARCHY_WINDOWS is invalid", "Window passing is invalid"),
     ])
     func everyKnownReasonHasAnEnglishLabel(reason: String, expected: String) {
         #expect(ConfigFieldText.message(for: reason) == expected)

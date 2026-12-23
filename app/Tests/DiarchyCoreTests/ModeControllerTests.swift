@@ -33,6 +33,8 @@ private final class ScriptedRunner: CommandRunner, @unchecked Sendable {  // eve
 
     var labels: [String] { locked { log } }
     func clearLog() { locked { log = [] } }
+    /// Puts a call that is not a command in the same ordered log.
+    func note(_ label: String) { locked { log.append(label) } }
     func observe(_ observer: @escaping @Sendable (String) -> Void) { locked { self.observer = observer } }
 
     /// The next call with this label parks; later ones pass.
@@ -235,7 +237,8 @@ private func makeRig(
     sleepWhileAwake: @escaping @Sendable (Duration) async throws -> Void = { _ in
         try await Task.sleep(for: .seconds(3600))
     },
-    beforeStreamRestart: @escaping @Sendable () async -> Void = {}
+    beforeStreamRestart: @escaping @Sendable () async -> Void = {},
+    logsWindows: Bool = false
 ) -> Rig {
     let runner = ScriptedRunner()
     let child = script.child
@@ -274,7 +277,9 @@ private func makeRig(
         onChange: { changes.record($0) },
         windowActivator: windowActivator,
         sleepWhileAwake: sleepWhileAwake,
-        beforeStreamRestart: beforeStreamRestart)
+        beforeStreamRestart: beforeStreamRestart,
+        suspendWindows: { if logsWindows { runner.note("suspend windows") } },
+        resumeWindows: { if logsWindows { runner.note("resume windows") } })
     return Rig(runner: runner, child: child, controller: controller, changes: changes, log: log, clock: clock)
 }
 
@@ -300,6 +305,89 @@ extension Rig {
 
 @Suite(.timeLimit(.minutes(1))) struct ModeControllerTests {
     private static let kvmOnBoom = ok(stderr: "kvm on boom\nsecond line\n", exit: 1)
+
+    // MARK: Windows give way to streaming
+
+    @Test func windowsGoHomeBeforeAnythingStartsAndComeBackAfterTheStream() async {
+        let rig = makeRig(logsWindows: true)
+        await rig.inKVM()
+        _ = await rig.controller.setMode(.streaming)
+        #expect(rig.labels == ["suspend windows", "diarchy-kvm off", "host stream start", "spawn diarchy-stream"])
+        rig.runner.clearLog()
+        _ = await rig.controller.setMode(.off)
+        #expect(rig.labels == ["host stream stop", "resume windows"])
+    }
+
+    @Test(arguments: [true, false])
+    func windowsComeBackWhenStreamingFailsToStart(hostFails: Bool) async {
+        var script = Script()
+        if hostFails {
+            script.streamStart = hostFailure(code: "service_failed", message: "no", command: "stream start")
+        } else {
+            script.spawnFailure = .launchFailed(command: "diarchy-stream", message: "no")
+        }
+        let rig = makeRig(script, logsWindows: true)
+        _ = await rig.controller.setMode(.streaming)
+        #expect(rig.labels.first == "suspend windows")
+        #expect(rig.labels.suffix(2) == ["host stream stop", "resume windows"])
+    }
+
+    @Test func windowsComeBackWhenKVMCannotBeSwitchedOffForTheStream() async {
+        var script = Script()
+        script.kvmOff = ok(stderr: "busy\n", exit: 1)
+        let rig = makeRig(script, logsWindows: true)
+        await rig.inKVM()
+        _ = await rig.controller.setMode(.streaming)
+        #expect(rig.labels == ["suspend windows", "diarchy-kvm off", "resume windows"])
+    }
+
+    @Test func windowsComeBackWhenMoonlightQuits() async {
+        let rig = makeRig(logsWindows: true)
+        await rig.inStreaming()
+        rig.child.exit(code: 0)
+        await rig.controller.exitWatcherFinished()
+        #expect(rig.labels == ["host stream stop", "resume windows"])
+    }
+
+    @Test func windowsStayAwayWhileAStreamIsBroughtBackAfterASleep() async {
+        var script = Script()
+        script.firstChild = FakeChildProcess()  // the restart must get a child that is still running
+        let rig = makeRig(script, logsWindows: true)
+        await rig.inStreaming()
+        await rig.controller.systemWillSleep()
+        rig.clock.advance(by: .seconds(30))
+        await rig.controller.systemDidWake()
+        await rig.controller.restartFinished()
+        #expect(rig.labels == ["host stream start", "spawn diarchy-stream"])
+    }
+
+    @Test func windowsComeBackWhenTheStreamIsNotBroughtBack() async {
+        let rig = makeRig(logsWindows: true)
+        await rig.inStreaming()
+        rig.runner.fake.clearRules()
+        rig.runner.fake.when(
+            { $0.arguments.starts(with: hostWords + ["stream", "start"]) },
+            return: hostFailure(code: "service_failed", message: "no", command: "stream start"))
+        rig.runner.fake.when("diarchy-ssh", hostWords + ["stream", "stop"], return: hostOK(Fixtures.streamStop))
+        await rig.controller.systemWillSleep()
+        rig.clock.advance(by: .seconds(30))
+        await rig.controller.systemDidWake()
+        await rig.controller.restartFinished()
+        #expect(rig.labels == ["host stream start", "host stream stop", "resume windows"])
+    }
+
+    @Test func kvmAndOffLeaveTheWindowsAlone() async {
+        let rig = makeRig(logsWindows: true)
+        _ = await rig.controller.setMode(.kvm)
+        _ = await rig.controller.setMode(.off)
+        #expect(!rig.labels.contains { $0.hasSuffix("windows") })
+    }
+
+    @Test func windowsStayWhereTheyAreWhenStreamingIsNotInstalled() async {
+        let rig = makeRig(isExecutable: { _ in false }, logsWindows: true)
+        _ = await rig.controller.setMode(.streaming)
+        #expect(rig.labels.isEmpty)
+    }
 
     // MARK: off → kvm
 
