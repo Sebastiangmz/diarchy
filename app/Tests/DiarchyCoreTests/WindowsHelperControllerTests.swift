@@ -11,7 +11,8 @@ private let scriptedHelper = #"""
     dir=$(dirname "$0")
     [ -e "$dir/hang" ] && trap '' TERM
     status() {
-        printf '{"state":"%s","message":"","taken":%d,"sent":0,"can_record_screen":true,"can_control":true}\n' "$1" "$2"
+        printf '{"state":"%s","message":"","taken":%d,"sent":0,"can_record_screen":true,"can_control":true,%s}\n' "$1" "$2" \
+            '"shortcut_problem":""'
     }
     echo started >>"$dir/log"
     status connecting 0
