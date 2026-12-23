@@ -35,7 +35,7 @@ def resolve_bin(env_var: str, default: str) -> str:
     return os.environ.get(env_var) or default
 
 
-def _hyprland_instance() -> dict | None:
+def hyprland_instance() -> dict | None:
     """The live Hyprland session of this user: the newest `hyprctl instances -j` entry with a pid, an instance and a
     wl_socket, or `None`.
 
@@ -58,13 +58,13 @@ def _hyprland_instance() -> dict | None:
 
 
 def hyprland_session_present() -> bool:
-    return _hyprland_instance() is not None
+    return hyprland_instance() is not None
 
 
 def hyprctl(*args: str) -> subprocess.CompletedProcess[str]:
     """`hyprctl ARGS` against the live session: the agent also runs over SSH, where the session is not in the
     environment."""
-    instance = _hyprland_instance()
+    instance = hyprland_instance()
     if instance is None:
         raise AgentError("no_session", "no Hyprland session is running for this user")
     env = os.environ | {"HYPRLAND_INSTANCE_SIGNATURE": instance["instance"], "WAYLAND_DISPLAY": instance["wl_socket"]}
