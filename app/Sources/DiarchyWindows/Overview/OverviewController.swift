@@ -34,7 +34,9 @@ final class OverviewController {
         // The first layout of a process loads SwiftUI, fonts and symbols: done now, the first opening is not late.
         if let screen = NSScreen.main {
             arrange(for: screen)
+            model.open()
             panel.contentView?.layoutSubtreeIfNeeded()
+            model.close()
         }
     }
 
@@ -53,6 +55,8 @@ final class OverviewController {
         arrange(for: screen)
         model.open()
         images.keep(only: model.cards(on: .mac) + model.cards(on: .host))
+        // Drawn before it is shown: the first frame already has the windows.
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.present()
     }
 

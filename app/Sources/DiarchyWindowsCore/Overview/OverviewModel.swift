@@ -39,9 +39,10 @@ public final class OverviewModel {
     private var requests: [OverviewCard.ID: String] = [:]
     private var icons: [String: Data] = [:]
     @ObservationIgnored private var askedIcons: Set<String> = []
-    @ObservationIgnored private var isOpen = false
-    /// Counts the times the panel was opened: what belongs to an earlier time, an answer or a scrolled grid, is void.
-    public private(set) var visit = 0
+    /// A closed panel draws nothing: it would otherwise follow every change of a title on the Host all day.
+    public private(set) var isOpen = false
+    /// Counts the times the panel was opened: the answer to a jump asked in an earlier one is void.
+    @ObservationIgnored private var visit = 0
     @ObservationIgnored private var loops: [Computer: Task<Void, Never>] = [:]
     @ObservationIgnored private var pauses: [Computer: Task<Void, Never>] = [:]
 
@@ -348,6 +349,11 @@ public final class OverviewModel {
             try await session.jump(to: address)
             // Escape while the Host was answering means that the user stays here.
             guard let self, isOpen, asked == visit else { return }
+            // macOS lets only a trusted process move the pointer.
+            guard mac.canControl else {
+                problems[.host(address)] = "Focused on the host. Allow Accessibility to move the pointer there."
+                return
+            }
             dismiss()
             pointer.crossToHost(side: hostSide)
         }
