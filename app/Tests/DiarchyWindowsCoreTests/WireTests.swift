@@ -72,6 +72,16 @@ struct WireTests {
         #expect(throws: WireError.malformed(type: type)) { try MediaMessage(WireFrame(type: type, stream: 1)) }
     }
 
+    /// Sizes are divided by the scale, so a zero from a broken Host must not get that far.
+    @Test(arguments: ["width", "height", "scale"])
+    func aPlacementWithoutSizeIsMalformed(field: String) throws {
+        let good = MediaMessage.capture(Self.placement).frame(stream: 1)
+        var object = try #require(try JSONSerialization.jsonObject(with: good.payload) as? [String: Any])
+        object[field] = 0
+        let bad = WireFrame(type: good.type, stream: 1, payload: try JSONSerialization.data(withJSONObject: object))
+        #expect(throws: WireError.malformed(type: good.type)) { try MediaMessage(bad) }
+    }
+
     @Test func aCursorWithMissingPixelsIsMalformed() {
         let whole = MediaMessage.cursor(
             .picture(hotspotX: 0, hotspotY: 0, width: 2, height: 2, scale: 1, pixels: Data(count: 16))

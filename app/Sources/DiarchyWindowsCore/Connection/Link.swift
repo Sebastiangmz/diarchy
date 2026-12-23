@@ -6,6 +6,8 @@ struct LinkTiming: Sendable {
     var controlPing: Duration = .seconds(3)
     var controlSilence: Duration = .seconds(12)
     var mediaPing: Duration = .seconds(2)
+    /// While a key is down in a window of the Host.
+    var keyPing: Duration = .milliseconds(300)
     var mediaSilence: Duration = .seconds(10)
     var firstRetry: Duration = .milliseconds(500)
     var lastRetry: Duration = .seconds(30)

@@ -107,21 +107,67 @@ struct LiveMediaChannelTests {
         #expect(host.processes("media").allSatisfy { !FakeHostPrograms.isRunning($0) })
     }
 
-    @Test func pingsAreAnsweredAndTheClocksAreCompared() async throws {
+    @Test func aPingOfTheHostIsAnswered() async throws {
         let host = try FakeHostPrograms()
         let link = await connect(host)
-        let inbox = Inbox()
-        let stream = channel.open(inbox.receive)
-        channel.send(.title("do:ping"), on: stream)
+        channel.send(.title("do:ping"), on: channel.open(Inbox().receive))
         try await FakeHostPrograms.until {
             host.entries("media", "frame").contains { $0[1] == "p" && $0[3].hasPrefix("3132333435363738") }
         }
-        channel.send(.title("do:pictures"), on: stream)
-        try await FakeHostPrograms.until { inbox.messages.count == 20_001 }
-        guard case .video(let picture) = inbox.messages.last else { return #expect(Bool(false), "no picture") }
-        let latency = try #require(channel.hostLatency(of: picture))
-        // The host's clock is 5 s ahead: without the correction this would be far below zero.
-        #expect(latency > .milliseconds(-200) && latency < .seconds(2))
+        await close(link)
+    }
+
+    /// Only the ping of the greeting, and then those for keys.
+    private func quiet() -> LinkTiming {
+        var timing = LinkTiming.fast
+        timing.mediaPing = .seconds(60)
+        timing.mediaSilence = .seconds(60)
+        return timing
+    }
+
+    private func pings(_ host: FakeHostPrograms) -> Int {
+        host.entries("media", "frame").filter { $0[1] == "P" }.count
+    }
+
+    /// The pings that still arrive once the Host has read everything sent so far.
+    private func laterPings(_ host: FakeHostPrograms) async throws -> Int {
+        let marker = channel.open(Inbox().receive)
+        channel.send(.title("marker"), on: marker)
+        try await FakeHostPrograms.until { host.entries("media", "frame").contains { $0[2] == String(marker) } }
+        let before = pings(host)
+        try await Task.sleep(for: .milliseconds(700))
+        return pings(host) - before
+    }
+
+    /// The Host lets a key go after a second without a word, or a stalled network would leave it repeating.
+    @Test func whileAKeyIsDownTheHostHearsFromTheMacOften() async throws {
+        let host = try FakeHostPrograms()
+        let link = await connect(host, quiet())
+        let stream = channel.open(Inbox().receive)
+        try await FakeHostPrograms.until { pings(host) == 1 }
+        let pressed = ContinuousClock.now
+        channel.send(.key(code: 30, pressed: true), on: stream)
+        try await FakeHostPrograms.until { pings(host) >= 2 }
+        #expect(ContinuousClock.now - pressed >= .milliseconds(300))
+        try await FakeHostPrograms.until { pings(host) >= 4 }
+        #expect(ContinuousClock.now - pressed < .seconds(3))
+        channel.send(.key(code: 30, pressed: false), on: stream)
+        #expect(try await laterPings(host) == 0)
+        await close(link)
+    }
+
+    @Test func theKeysOfAStreamThatIsOverAreForgotten() async throws {
+        let host = try FakeHostPrograms()
+        let link = await connect(host, quiet())
+        let inbox = Inbox()
+        let closedHere = channel.open(Inbox().receive), closedThere = channel.open(inbox.receive)
+        channel.send(.key(code: 30, pressed: true), on: closedHere)
+        channel.send(.key(code: 31, pressed: true), on: closedThere)
+        channel.close(closedHere, reason: "closed")
+        try await FakeHostPrograms.until { pings(host) >= 2 }
+        channel.send(.title("do:close"), on: closedThere)
+        try await FakeHostPrograms.until { inbox.messages.last == .close(reason: "closed") }
+        #expect(try await laterPings(host) == 0)
         await close(link)
     }
 

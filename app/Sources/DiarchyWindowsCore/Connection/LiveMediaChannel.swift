@@ -34,8 +34,6 @@ public final class LiveMediaChannel: MediaChannel {
         var lastStream: UInt32 = 0
         /// Streams that are open. A stream that is over stays until its `.close` was delivered, so `close` can mute it.
         var streams: [UInt32: (receiver: Receiver, over: Bool)] = [:]
-        /// The Host's clock minus the Mac's, microseconds.
-        var clockOffset: Double?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -60,7 +58,9 @@ public final class LiveMediaChannel: MediaChannel {
     public func send(_ message: MediaMessage, on stream: UInt32) {
         let bytes = message.frame(stream: stream).encoded()
         state.withLock { state in
-            if state.streams[stream]?.over == false { state.link?.write(bytes) }
+            guard state.streams[stream]?.over == false, let link = state.link else { return }
+            link.write(bytes)
+            if case .key(let code, let pressed) = message { link.key(code, down: pressed, on: stream) }
         }
     }
 
@@ -68,18 +68,14 @@ public final class LiveMediaChannel: MediaChannel {
         let bytes = MediaMessage.close(reason: reason).frame(stream: stream).encoded()
         let closed: Receiver? = state.withLock { state in
             guard let entry = state.streams.removeValue(forKey: stream) else { return nil }
-            if !entry.over { state.link?.write(bytes) }
+            if !entry.over {
+                state.link?.write(bytes)
+                state.link?.releaseKeys(of: stream)
+            }
             return entry.receiver
         }
         // Outside the lock of the state: this waits for a receiver that is running.
         closed?.mute()
-    }
-
-    /// From the capture of `picture` on the Host until now, on the Mac's clock; `nil` before the clocks were compared.
-    public func hostLatency(of picture: VideoPicture) -> Duration? {
-        state.withLock { $0.clockOffset }.map { offset in
-            .microseconds(Int64(Self.wallClock()) - (Int64(picture.capturedAt) - Int64(offset)))
-        }
     }
 
     /// Starts one connection. It counts as up once the Host greeted.
@@ -93,7 +89,6 @@ public final class LiveMediaChannel: MediaChannel {
         state.withLock {
             $0.link = link
             $0.generation += 1
-            $0.clockOffset = nil
         }
     }
 
@@ -117,17 +112,10 @@ public final class LiveMediaChannel: MediaChannel {
         }
     }
 
-    /// `token` is the Mac's clock when the ping left; `host` is the Host's clock when it answered.
-    fileprivate func pong(token: UInt64, host: UInt64) {
-        let now = Self.wallClock()
-        guard now >= token else { return }
-        let sample = Double(host) - (Double(token) + Double(now - token) / 2)
-        state.withLock { $0.clockOffset = $0.clockOffset.map { $0 + (sample - $0) / 8 } ?? sample }
-    }
-
     private func finish(_ number: UInt32, _ reason: String, _ state: inout State) {
         guard let receiver = state.streams[number]?.receiver else { return }
         state.streams[number] = (receiver, true)
+        state.link?.releaseKeys(of: number)
         delivery.async { [self] in
             receiver.deliver(.close(reason: reason))
             self.state.withLock { $0.streams[number] = nil }
@@ -137,11 +125,19 @@ public final class LiveMediaChannel: MediaChannel {
 
 /// One connection of the media channel: from the start of its program to its end.
 final class MediaLink: Sendable {
+    private struct HeldKey: Hashable {
+        var stream: UInt32
+        var code: UInt16
+    }
+
     private struct State {
         var reader = WireReader()
         var greeted = false
         var cause: LinkEnd.Cause?
         var watch: Task<Void, Never>?
+        /// The keys that are down in the Host's windows.
+        var held: Set<HeldKey> = []
+        var keyPings: Task<Void, Never>?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -210,6 +206,40 @@ final class MediaLink: Sendable {
 
     fileprivate func write(_ bytes: Data) { pipe.write(bytes) }
 
+    fileprivate func key(_ code: UInt16, down: Bool, on stream: UInt32) {
+        state.withLock { state in
+            let key = HeldKey(stream: stream, code: code)
+            if down { state.held.insert(key) } else { state.held.remove(key) }
+            paceKeyPings(&state)
+        }
+    }
+
+    fileprivate func releaseKeys(of stream: UInt32) {
+        state.withLock { state in
+            state.held = state.held.filter { $0.stream != stream }
+            paceKeyPings(&state)
+        }
+    }
+
+    /// A key that is down repeats on the Host, which lets it go after a second without a word from the Mac, so that a
+    /// stalled network does not leave it repeating. So while there is one, the Mac speaks more often.
+    private func paceKeyPings(_ state: inout State) {
+        if state.held.isEmpty || state.cause != nil {
+            state.keyPings?.cancel()
+            state.keyPings = nil
+        } else if state.keyPings == nil {
+            state.keyPings = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: timing.keyPing)
+                    // Under the lock, so that none leaves after the last key came up.
+                    self.state.withLock { _ in
+                        if !Task.isCancelled { write(.ping(token: LiveMediaChannel.wallClock())) }
+                    }
+                }
+            }
+        }
+    }
+
     private func write(_ message: MediaMessage) { write(message.frame(stream: 0).encoded()) }
 
     private func fail(_ reason: LinkEnd.Cause, grace: Duration = .zero) {
@@ -218,6 +248,7 @@ final class MediaLink: Sendable {
             state.cause = reason
             state.watch?.cancel()
             state.watch = nil
+            paceKeyPings(&state)
             return true
         }
         guard first else { return }
@@ -244,7 +275,6 @@ final class MediaLink: Sendable {
         case .hello(let version, _):
             if version == MediaMessage.protocolVersion { greeted() } else { fail(.outdated) }
         case .ping(let token): write(.pong(token: token, microseconds: LiveMediaChannel.wallClock()))
-        case .pong(let token, let host): channel.pong(token: token, host: host)
         default: break
         }
     }
