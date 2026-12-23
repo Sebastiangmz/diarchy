@@ -23,8 +23,10 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// What `S` says, with the latest title and size of the window.
     private var request: ShowRequest
     private var capture: SCStream?
-    /// The picture's pixels and the part of the capture they show, as it was last told.
-    private var configured = (picture: CGSize.zero, shown: CGRect.zero)
+    /// The picture's pixels, the part of the capture they show and the time between two, as it was last told.
+    private var configured = (picture: CGSize.zero, shown: CGRect.zero, interval: CMTime.zero)
+    /// The last changed picture or input from the Host.
+    private var lastUse = ContinuousClock.now
     /// Where the window is in what ScreenCaptureKit captures: not at the corner when something hangs out to the left or
     /// above.
     private var offset = CGPoint.zero
@@ -114,6 +116,8 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             case .focus, .key, .locks, .pointer, .pointerLeft, .button, .wheel:
                 // Straight to the one input queue, which keeps the order across windows.
                 inputQueue.async { input.handle(message) }
+                guard let self else { return }
+                queue.async { self.used() }
             default:
                 if case .close = message { inputQueue.async { input.releaseAll() } }
                 guard let self else { return }
@@ -135,7 +139,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             deliver(flow.wantKeyFrame())
         case .viewSize(let width, let height):
             viewSize = CGSize(width: width, height: height)
-            resize()
+            reconfigure()
         case .close(let reason):
             stream = nil
             let lost = reason == "disconnected"
@@ -150,10 +154,12 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     // MARK: - Pictures
 
-    private func wanted() -> (picture: CGSize, shown: CGRect) {
+    private func wanted() -> (picture: CGSize, shown: CGRect, interval: CMTime) {
         let window = CGSize(width: request.width, height: request.height)
         let picture = PointerMap.pictureSize(window: window, scale: request.scale, view: viewSize)
-        return (picture, CGRect(origin: offset, size: window))
+        // ScreenCaptureKit delivers a still window as often as a busy one, and each picture is compared.
+        let still = ContinuousClock.now - lastUse > .seconds(2)
+        return (picture, CGRect(origin: offset, size: window), CMTime(value: 1, timescale: still ? 10 : 60))
     }
 
     private func configuration() -> SCStreamConfiguration {
@@ -162,7 +168,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         configuration.height = Int(configured.picture.height)
         // The window and no more: a menu that reaches out of it would otherwise widen the picture and shrink the window.
         configuration.sourceRect = configured.shown
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.minimumFrameInterval = configured.interval
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         configuration.colorSpaceName = CGColorSpace.sRGB
@@ -178,11 +184,16 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         let moved = CGPoint(x: frame.minX - all.minX, y: frame.minY - all.minY)
         guard moved != offset else { return false }
         offset = moved
-        resize()
+        reconfigure()
         return true
     }
 
-    private func resize() {
+    private func used() {
+        lastUse = .now
+        reconfigure()
+    }
+
+    private func reconfigure() {
         let size = wanted()
         guard size != configured, let capture else { return }
         configured = size
@@ -195,6 +206,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         if let last = flow.newest?.buffer, PicturePixels.same(last, buffer) { return }
         // Something that hangs out moved the window inside the capture: this picture shows the wrong part.
         if let window = WindowList.entry(of: id), follow(window.frame) { return }
+        used()
         let age = CMClockGetTime(CMClockGetHostTimeClock()) - sample.presentationTimeStamp
         let capturedAt = UInt64((Date().timeIntervalSince1970 - age.seconds) * 1_000_000)
         deliver(flow.offer(Picture(buffer: buffer, capturedAt: capturedAt)))
@@ -273,8 +285,9 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
                     address: "", toplevel: "", output: "", x: 0, y: 0, width: width, height: height, scale: request.scale)
                 media.send(.geometry(size), on: stream)
             }
-            resize()
         }
+        // The size can have changed, or the window can have been still long enough.
+        reconfigure()
     }
 
     private func settle(_ result: Result<Void, HostRequestError>) {

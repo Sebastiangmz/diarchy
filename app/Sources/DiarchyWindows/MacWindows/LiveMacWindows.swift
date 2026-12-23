@@ -11,9 +11,6 @@ final class LiveMacWindows: MacWindowSource {
     private(set) var pictures: [CGWindowID: CGImage] = [:]
     private(set) var canRecordScreen = CGPreflightScreenCaptureAccess()
     private(set) var canControl = AXIsProcessTrusted()
-    /// Called with the number of sent windows after each change.
-    @ObservationIgnored var onChange: ((Int) -> Void)?
-
     private static let sendLimit = 8
     private static let picturesAtOnce = 4
 
@@ -34,9 +31,14 @@ final class LiveMacWindows: MacWindowSource {
         list()
     }
 
-    func refresh(pictureWidth: Int) async {
+    /// Both can change in System Settings at any time, without an event.
+    func readPermissions() {
         canRecordScreen = CGPreflightScreenCaptureAccess()
         canControl = AXIsProcessTrusted()
+    }
+
+    func refresh(pictureWidth: Int) async {
+        readPermissions()
         list()
         // Asking ScreenCaptureKit without the permission would prompt for it.
         guard canRecordScreen, let content = await shareableContent() else {
@@ -105,7 +107,7 @@ final class LiveMacWindows: MacWindowSource {
         guard sending[id] == nil, sending.count < Self.sendLimit else { return }
         let scale = Self.scale(at: window.frame)
         let input = InputTarget(
-            shared: inputQueue, window: id, pid: window.pid, terminal: window.terminal,
+            shared: inputQueue, media: media, window: id, pid: window.pid, terminal: window.terminal,
             iso: KBGetLayoutType(Int16(LMGetKbdType())) == UInt32(kKeyboardISO), repeatDelay: NSEvent.keyRepeatDelay,
             repeatInterval: NSEvent.keyRepeatInterval, doubleClickInterval: NSEvent.doubleClickInterval)
         let sent = SentWindow(
@@ -126,7 +128,6 @@ final class LiveMacWindows: MacWindowSource {
         window.sent = true
         sentWindows[id] = window
         list()
-        onChange?(sentWindows.count)
     }
 
     func stopSending(_ id: CGWindowID) {
@@ -143,9 +144,8 @@ final class LiveMacWindows: MacWindowSource {
     private func forget(_ sent: SentWindow) {
         guard sending[sent.id] === sent else { return }
         sending[sent.id] = nil
-        guard sentWindows.removeValue(forKey: sent.id) != nil else { return }
+        sentWindows[sent.id] = nil
         list()
-        onChange?(sentWindows.count)
     }
 
     private func list() {

@@ -75,15 +75,21 @@ public struct MacKeyTranslator: Sendable {
     /// needs them back before a click.
     public mutating func settle() -> [MacKey] { move(to: wanted(for: nil)) }
 
-    public mutating func releaseAll() -> [MacKey] {
-        var events = keys.sorted { $0.key < $1.key }.map {
-            MacKey(keyCode: $0.value, pressed: false, flags: flags)
-        }
+    /// A key other than a modifier is down.
+    public var hasKeysDown: Bool { !keys.isEmpty }
+
+    /// Lets go of the keys and keeps the modifiers. A later release of one of these keys does nothing.
+    public mutating func releaseKeys() -> [MacKey] {
+        let events = keys.sorted { $0.key < $1.key }.map { MacKey(keyCode: $0.value, pressed: false, flags: flags) }
         keys = [:]
         repeatingKey = nil
-        heldModifiers = []
-        events += move(to: [])
         return events
+    }
+
+    public mutating func releaseAll() -> [MacKey] {
+        let events = releaseKeys()
+        heldModifiers = []
+        return events + move(to: [])
     }
 
     private func wanted(for key: UInt16?) -> Set<Modifier> {
