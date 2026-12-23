@@ -109,6 +109,8 @@ Install notes:
 - Streaming needs Sunshine's ports: TCP 47984, 47989, 47990, 48010 and UDP 47998-48000. They lie in Linux's default range
   for outgoing connections, so another program can get one and Streaming then fails to start. The probe step
   `reserve-stream-ports` prints a command (needs root) that reserves them once, also after a reboot.
+- Wi-Fi power saving on the host can lose the audio packets of a stream (seen with an Intel AX211). The probe step
+  `wifi-power-save` prints a command that turns it off for the current network, without root; it costs a little battery.
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.
   The Mac installer removes old `homelab-*` commands and old Home Lab apps in the same way.
 - One host can pair with more than one Mac. A new authorization keeps the earlier ones. To remove a Mac, see

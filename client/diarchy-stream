@@ -263,7 +263,7 @@ fi
 # A LAN that cannot carry the audio is left for Tailscale when that works and the LAN was not asked for.
 use_lan=$lan_reachable
 if (( ! force_remote )) && [[ $lan_reachable == true && -n $lan_problem ]]; then
-  problem="the LAN path to $LAN_HOST loses voice-class packets, which carry Moonlight's audio"
+  problem="the LAN path to $LAN_HOST loses voice-class packets, which carry Moonlight's audio (usually Wi-Fi power saving on the host: see Diarchy's setup checklist)"
   if (( ! force_lan )) && [[ $remote_reachable == true ]]; then
     use_lan=false
     printf 'diarchy-stream: %s; using Tailscale\n' "$problem" >&2

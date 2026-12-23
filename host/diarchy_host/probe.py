@@ -236,8 +236,8 @@ def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, strea
                 reserve,
             ))
         actions += _gpu_actions()
-        if streaming and (roaming := wifi.pin_action()) is not None:
-            actions.append(roaming)
+        if streaming:
+            actions += [action for action in (wifi.pin_action(), wifi.power_save_action()) if action is not None]
     return actions
 
 

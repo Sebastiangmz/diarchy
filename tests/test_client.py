@@ -341,6 +341,8 @@ class ClientLauncherTests(unittest.TestCase):
                 lines = [line for line in result.stderr.splitlines() if line.startswith("diarchy-stream: ")]
                 self.assertEqual(len(lines), 1, result.stderr)
                 self.assertIn(f"{LAN_HOST} loses voice-class packets", lines[0])
+                self.assertIn("Wi-Fi power saving on the host", lines[0])
+                self.assertIn("setup checklist", lines[0])
                 self.assertIn("using Tailscale", lines[0])
 
     def test_a_lan_that_carries_the_voice_class_is_used(self) -> None:
@@ -364,6 +366,7 @@ class ClientLauncherTests(unittest.TestCase):
                 self.assertEqual(launches[0][:2], ["stream", LAN_HOST])
                 self.assertIn("warning:", result.stderr)
                 self.assertIn("loses voice-class packets", result.stderr)
+                self.assertIn("Wi-Fi power saving on the host", result.stderr)
 
     def test_diagnose_gives_the_reason(self) -> None:
         result, _, _, launches = self.echo_run(0, 5, "--diagnose")

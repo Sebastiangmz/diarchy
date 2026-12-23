@@ -1,10 +1,11 @@
-"""Detect a host that keeps hopping between access points of the same Wi-Fi network.
+"""Detect what makes a host's Wi-Fi spoil a stream: hopping between access points, and power saving.
 
 Every reassociation silences the radio for a few hundred milliseconds. For a stream that means a burst of lost
 frames and a wait for the next IDR frame; on a host that sits still but sees two access points at similar strength
-the supplicant can ping-pong between them every ~35 s. Only NetworkManager + wpa_supplicant hosts are understood:
-the supplicant's journal is the only roaming history that exists after the fact, and `nmcli` the only way to name
-the connection to pin.
+the supplicant can ping-pong between them every ~35 s. With power saving on, some cards lose frames of the voice
+traffic class for long periods, and that class carries the stream's audio. Only NetworkManager + wpa_supplicant hosts
+are understood: the supplicant's journal is the only roaming history that exists after the fact, and `nmcli` the only
+way to name the connection to change.
 """
 from __future__ import annotations
 
@@ -81,6 +82,41 @@ def _associated_bssid(interface: str, ssid: str) -> str | None:
         if len(fields) != 4 or fields[0] != "yes" or fields[2].replace("\\:", ":") != ssid:
             continue
         return fields[1].replace("\\:", ":").upper()
+    return None
+
+
+def _connected_interfaces() -> list[str]:
+    output = _nmcli("-t", "-f", "DEVICE,TYPE,STATE", "device")
+    devices = (line.split(":") for line in (output or "").splitlines())
+    return [fields[0] for fields in devices if fields[1:2] == ["wifi"] and fields[2].startswith("connected")]
+
+
+def _power_save_on(interface: str) -> bool:
+    try:
+        result = run([resolve_bin("IW_BIN", "iw"), "dev", interface, "get", "power_save"])
+    except AgentError:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "Power save: on"
+
+
+def power_save_action() -> dict | None:
+    """The `wifi-power-save` required action, or `None` when no connected Wi-Fi saves power or it cannot be named."""
+    for interface in _connected_interfaces():
+        if not _power_save_on(interface) or (connection := _connection_name(interface)) is None:
+            continue
+        name = shlex.quote(connection)
+        setting = f"nmcli connection modify {name} 802-11-wireless.powersave"
+        return {
+            "id": "wifi-power-save",
+            "severity": "recommended",
+            "title": "Turn off Wi-Fi power saving",
+            "reason": (
+                "Wi-Fi power saving on this host can lose the packets that carry the stream's audio, and a stream over "
+                "the LAN then ends after a few seconds. Turning it off costs a little battery "
+                f"(undo with: {setting} 0)."
+            ),
+            "command": f"{setting} 2 && nmcli connection up {name}",
+        }
     return None
 
 
