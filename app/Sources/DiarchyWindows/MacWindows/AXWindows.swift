@@ -32,6 +32,13 @@ struct AXWindows {
     var isFrontmost: Bool { value(of: application, kAXFrontmostAttribute) as? Bool == true }
     var isHidden: Bool { value(of: application, kAXHiddenAttribute) as? Bool == true }
 
+    /// The window the application would give a click at this point of the screen.
+    func window(at point: CGPoint) -> CGWindowID? {
+        var element: AXUIElement?
+        let error = AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &element)
+        return error == .success ? element.flatMap(Self.id(of:)) : nil
+    }
+
     /// Whether the application lists the window, and whether it is minimised; `listed` is `nil` without an answer.
     func presence(of window: CGWindowID) -> (listed: Bool?, minimized: Bool) {
         guard let elements = value(of: application, kAXWindowsAttribute) as? [AXUIElement] else { return (nil, false) }

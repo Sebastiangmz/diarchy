@@ -19,11 +19,15 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private let input: InputTarget
     private let application: AXWindows
     private let filter: SCContentFilter
-    private let ended: @Sendable () -> Void
+    private let ended: @Sendable (SentWindow) -> Void
     /// What `S` says, with the latest title and size of the window.
     private var request: ShowRequest
     private var capture: SCStream?
-    private var configured = CGSize.zero
+    /// The picture's pixels and the part of the capture they show, as it was last told.
+    private var configured = (picture: CGSize.zero, shown: CGRect.zero)
+    /// Where the window is in what ScreenCaptureKit captures: not at the corner when something hangs out to the left or
+    /// above.
+    private var offset = CGPoint.zero
     /// Pixels the Host can show; zero until it says.
     private var viewSize = CGSize.zero
     private var stream: UInt32?
@@ -41,7 +45,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     init(
         window: MacWindow, filter: SCContentFilter, scale: Int, media: any MediaChannel, inputQueue: InputQueue,
-        input: InputTarget, ended: @escaping @Sendable () -> Void
+        input: InputTarget, ended: @escaping @Sendable (SentWindow) -> Void
     ) {
         id = window.id
         self.filter = filter
@@ -58,7 +62,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// Returns once the Host has the first picture.
     func start() async throws(HostRequestError) {
         let configuration = queue.sync { () -> SCStreamConfiguration in
-            configured = pictureSize()
+            configured = wanted()
             return configuration()
         }
         let capture = SCStream(filter: filter, configuration: configuration, delegate: self)
@@ -146,15 +150,18 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     // MARK: - Pictures
 
-    private func pictureSize() -> CGSize {
+    private func wanted() -> (picture: CGSize, shown: CGRect) {
         let window = CGSize(width: request.width, height: request.height)
-        return PointerMap.pictureSize(window: window, scale: request.scale, view: viewSize)
+        let picture = PointerMap.pictureSize(window: window, scale: request.scale, view: viewSize)
+        return (picture, CGRect(origin: offset, size: window))
     }
 
     private func configuration() -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
-        configuration.width = Int(configured.width)
-        configuration.height = Int(configured.height)
+        configuration.width = Int(configured.picture.width)
+        configuration.height = Int(configured.picture.height)
+        // The window and no more: a menu that reaches out of it would otherwise widen the picture and shrink the window.
+        configuration.sourceRect = configured.shown
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
@@ -166,8 +173,17 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         return configuration
     }
 
+    private func follow(_ frame: CGRect) -> Bool {
+        let all = WindowList.attached(to: id).reduce(frame) { $0.union($1.frame) }
+        let moved = CGPoint(x: frame.minX - all.minX, y: frame.minY - all.minY)
+        guard moved != offset else { return false }
+        offset = moved
+        resize()
+        return true
+    }
+
     private func resize() {
-        let size = pictureSize()
+        let size = wanted()
         guard size != configured, let capture else { return }
         configured = size
         capture.updateConfiguration(configuration()) { _ in }
@@ -177,6 +193,8 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         // A still window brings notices without a picture.
         guard type == .screen, !over, let buffer = sample.imageBuffer else { return }
         if let last = flow.newest?.buffer, PicturePixels.same(last, buffer) { return }
+        // Something that hangs out moved the window inside the capture: this picture shows the wrong part.
+        if let window = WindowList.entry(of: id), follow(window.frame) { return }
         let age = CMClockGetTime(CMClockGetHostTimeClock()) - sample.presentationTimeStamp
         let capturedAt = UInt64((Date().timeIntervalSince1970 - age.seconds) * 1_000_000)
         deliver(flow.offer(Picture(buffer: buffer, capturedAt: capturedAt)))
@@ -273,11 +291,11 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         watch = nil
         if let stream { media.close(stream, reason: reason) }
         stream = nil
-        inputQueue.queue.async { [input] in input.releaseAll() }
+        inputQueue.queue.async { [input] in input.close() }
         capture?.stopCapture { _ in }
         capture = nil
         encoder = nil
         settle(.failure(HostRequestError(code: "not_found", message: "The window was closed.")))
-        ended()
+        ended(self)
     }
 }

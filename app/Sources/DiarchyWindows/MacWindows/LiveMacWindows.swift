@@ -114,36 +114,41 @@ final class LiveMacWindows: MacWindowSource {
         let sent = SentWindow(
             window: window, filter: SCContentFilter(desktopIndependentWindow: shareable), scale: scale, media: media,
             inputQueue: inputQueue, input: input
-        ) { [weak self] in
-            Task { @MainActor in self?.forget(id) }
+        ) { [weak self] ended in
+            Task { @MainActor in self?.forget(ended) }
         }
         sending[id] = sent
-        window.sent = true
-        sentWindows[id] = window
         do {
             try await sent.start()
         } catch {
-            forget(id)
+            forget(sent)
             throw error
         }
+        // It can have ended meanwhile.
+        guard sending[id] === sent else { return }
+        window.sent = true
+        sentWindows[id] = window
         list()
-        onChange?(sending.count)
+        onChange?(sentWindows.count)
     }
 
     func stopSending(_ id: CGWindowID) {
-        sending[id]?.stop()
-        forget(id)
+        guard let sent = sending[id] else { return }
+        sent.stop()
+        forget(sent)
     }
 
     func stopAll() {
         for id in Array(sending.keys) { stopSending(id) }
     }
 
-    private func forget(_ id: CGWindowID) {
-        guard sending.removeValue(forKey: id) != nil else { return }
-        sentWindows[id] = nil
+    /// The same window can be on its way again by the time an ended sending is reported.
+    private func forget(_ sent: SentWindow) {
+        guard sending[sent.id] === sent else { return }
+        sending[sent.id] = nil
+        guard sentWindows.removeValue(forKey: sent.id) != nil else { return }
         list()
-        onChange?(sending.count)
+        onChange?(sentWindows.count)
     }
 
     private func list() {
@@ -153,7 +158,7 @@ final class LiveMacWindows: MacWindowSource {
             owners[pid] = Self.owner(of: pid)
             return owners[pid]
         }
-        for index in listed.indices where sending[listed[index].id] != nil {
+        for index in listed.indices where sentWindows[listed[index].id] != nil {
             listed[index].sent = true
             sentWindows[listed[index].id] = listed[index]
         }

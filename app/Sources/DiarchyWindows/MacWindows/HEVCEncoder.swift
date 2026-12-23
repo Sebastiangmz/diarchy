@@ -43,7 +43,11 @@ final class HEVCEncoder {
         VTSessionSetProperties(session, propertyDictionary: properties as CFDictionary)
     }
 
-    deinit { VTCompressionSessionInvalidate(session) }
+    deinit {
+        // Every picture handed in must be answered, or its place on the way is never free again.
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(session)
+    }
 
     /// `done` is called on a thread of VideoToolbox, in the order of the calls; with `nil` when there is no picture.
     func encode(_ picture: CVPixelBuffer, keyFrame: Bool, done: @escaping @Sendable (Output?) -> Void) {
