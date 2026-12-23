@@ -217,6 +217,23 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(calls[1], ("start", stream.common.UNIT_STREAM_DISPLAY, stream.common.UNIT_STREAM_SUNSHINE))
         self.assertEqual(calls[2:], [("stop", stream.common.UNIT_STREAM_SUNSHINE), ("stop", stream.common.UNIT_STREAM_DISPLAY)])
 
+    def test_start_takes_the_windows_of_a_mac_off_their_canvas_first(self) -> None:
+        self._install_sunshine()
+        self._fake_units(set())
+        log = self.home / "order"
+        for name, variable in (("diarchy-windows", "DIARCHY_WINDOWS_BIN"), ("diarchy-display", "DIARCHY_DISPLAY_BIN")):
+            tool = self.home / "fake-bin" / name
+            tool.write_text(f'#!/bin/sh\necho "{name} $*" >>{log}\necho eDP-1\n')
+            tool.chmod(0o755)
+            os.environ[variable] = str(tool)
+        for monitors, expected in ((["eDP-1", "DIARCHY-W2"], ["diarchy-windows restore", "diarchy-display reconcile"]),
+                                   (["eDP-1", "DIARCHY"], ["diarchy-display reconcile"])):
+            log.unlink(missing_ok=True)
+            with self.subTest(monitors=monitors), mock.patch.object(
+                    stream.outputs, "list_monitors", return_value=[{"name": name} for name in monitors]):
+                stream.handle(["start"])
+                self.assertEqual(log.read_text().splitlines(), expected)
+
     def test_start_failures_and_status_encoder_states(self) -> None:
         sunshine = self.home / ".local/bin/sunshine"
         sunshine.parent.mkdir(parents=True)

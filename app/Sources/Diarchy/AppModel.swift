@@ -301,7 +301,7 @@ final class AppModel {
 
     /// What the host's probe asks for before windows can be passed.
     var windowsHostActions: [RequiredAction] {
-        checklist?.probe?.requiredActions.filter { $0.id.hasPrefix("windows-") } ?? []
+        checklist?.probe?.requiredActions.filter(\.isForWindows) ?? []
     }
 
     /// The Settings switch. Like the link's, it saves only its own field.
@@ -368,7 +368,7 @@ final class AppModel {
         defer { streamingActionsRunning = false }
         switch await backend.probeStreaming(lanHost: loadedConfig?.lanHost ?? "") {
         case .success(let probe):
-            streamingActions = probe.requiredActions
+            streamingActions = probe.requiredActions.filter { !$0.isForWindows }
             streamingProbed = true
             streamingProbeError = nil
         case .failure(let error):
@@ -607,7 +607,7 @@ final class AppModel {
         case .failure(let error):
             return error.userMessage
         case .success(let probe):
-            streamingActions = probe.requiredActions
+            streamingActions = probe.requiredActions.filter { !$0.isForWindows }
             streamingProbed = true
             return StreamingGate.refusal(for: probe)
         }

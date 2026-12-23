@@ -62,17 +62,24 @@ public struct WindowsHelperStatus: Codable, Equatable, Sendable {
     public var sent: Int
     public var canRecordScreen: Bool
     public var canControl: Bool
+    /// Why the shortcut of the overview does not work, for the user; empty when it does.
+    public var shortcutProblem: String
 
-    public init(state: State, message: String, taken: Int, sent: Int, canRecordScreen: Bool, canControl: Bool) {
+    public init(
+        state: State, message: String, taken: Int, sent: Int, canRecordScreen: Bool, canControl: Bool,
+        shortcutProblem: String = ""
+    ) {
         self.state = state
         self.message = message
         self.taken = taken
         self.sent = sent
         self.canRecordScreen = canRecordScreen
         self.canControl = canControl
+        self.shortcutProblem = shortcutProblem
     }
 
     private enum CodingKeys: String, CodingKey {
         case state, message, taken, sent, canRecordScreen = "can_record_screen", canControl = "can_control"
+        case shortcutProblem = "shortcut_problem"
     }
 }

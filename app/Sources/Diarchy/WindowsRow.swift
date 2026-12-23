@@ -6,6 +6,8 @@ struct WindowsRow: View {
     @Environment(AppModel.self) private var model
     let snapshot: WindowsHelperSnapshot
 
+    private var shortcut: String? { snapshot.status?.shortcutProblem.isEmpty == false ? nil : "⌃⌘O" }
+
     var body: some View {
         let windows = WindowsPresentation(snapshot)
         VStack(alignment: .leading, spacing: 6) {
@@ -25,7 +27,7 @@ struct WindowsRow: View {
                 Spacer(minLength: 0)
             }
             VStack(spacing: 2) {
-                MenuRow("Show All Windows", symbol: "rectangle.grid.2x2", shortcut: "⌃⌘O") {
+                MenuRow("Show All Windows", symbol: "rectangle.grid.2x2", shortcut: shortcut) {
                     model.showAllWindows()
                 }
                 .disabled(snapshot.status == nil)

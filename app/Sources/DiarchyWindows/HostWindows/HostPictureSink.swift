@@ -4,7 +4,8 @@ import DiarchyWindowsCore
 /// Receives the messages of one stream on the media channel's queue. Pictures go to the display layer's renderer from
 /// there, so a busy main thread does not delay them; everything else goes to the main actor, in order.
 ///
-/// `@unchecked Sendable`: `lock` protects `stream`, `decoder`, `size` and every use of `renderer`.
+/// `@unchecked Sendable`: `lock` protects `stream`, `decoder`, `size`, `seen`, `unacknowledged` and every use of
+/// `renderer`.
 final class HostPictureSink: @unchecked Sendable {
     enum Event: Sendable {
         /// The pictures have this size in pixels from now on.
@@ -21,14 +22,17 @@ final class HostPictureSink: @unchecked Sendable {
     private var stream: UInt32 = 0
     private var decoder = HostPictureDecoder()
     private var size = (width: 0, height: 0)
+    private var seen: Bool
+    private var unacknowledged: [UInt32] = []
     private var observers: [any NSObjectProtocol] = []
 
     @MainActor
     init(
-        channel: any MediaChannel, layer: AVSampleBufferDisplayLayer,
+        channel: any MediaChannel, layer: AVSampleBufferDisplayLayer, seen: Bool,
         deliver: @escaping @MainActor (HostPictureSink, Event) -> Void
     ) {
         self.channel = channel
+        self.seen = seen
         renderer = layer.sampleBufferRenderer
         self.deliver = deliver
         // A decoder can fail after a picture was taken, also when no further picture comes: a still window. The main
@@ -52,6 +56,17 @@ final class HostPictureSink: @unchecked Sendable {
         lock.withLock { stream = number }
         channel.send(first, on: number)
         return number
+    }
+
+    /// While nobody sees the window its pictures are not acknowledged: the Host stops after two of them, and goes on with
+    /// its newest one when the window is seen again.
+    func setSeen(_ seen: Bool) {
+        lock.withLock {
+            self.seen = seen
+            guard seen else { return }
+            for sequence in unacknowledged { channel.send(.acknowledge(sequence: sequence), on: stream) }
+            unacknowledged = []
+        }
     }
 
     private func receive(_ message: MediaMessage) {
@@ -79,7 +94,11 @@ final class HostPictureSink: @unchecked Sendable {
         case .skip: break
         }
         // Acknowledged also when it could not be shown: the source must go on sending.
-        channel.send(.acknowledge(sequence: picture.sequence), on: stream)
+        if seen {
+            channel.send(.acknowledge(sequence: picture.sequence), on: stream)
+        } else {
+            unacknowledged.append(picture.sequence)
+        }
     }
 
     private func recover(failed: Bool) {

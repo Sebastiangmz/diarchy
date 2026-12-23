@@ -518,7 +518,6 @@ class AgentLabTest(unittest.TestCase):
         self.assertEqual(values["WAYLAND_DISPLAY"], os.environ["WAYLAND_DISPLAY"])
         driver = Path(f"/sys/class/drm/{Path(values['DIARCHY_RENDER_NODE']).name}/device/driver").resolve().name
         self.assertNotEqual(driver, "nvidia")
-        self.assertEqual(values["XKB_DEFAULT_LAYOUT"], "us")
         with tempfile.TemporaryDirectory() as directory:
             engine = Path(directory) / "diarchy-window-engine"
             subprocess.run([str(ROOT / "host/window-engine/build"), str(engine)], check=True, timeout=300)

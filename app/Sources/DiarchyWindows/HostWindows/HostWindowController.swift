@@ -12,8 +12,8 @@ final class HostWindowController: NSObject, NSWindowDelegate {
     private var state: HostWindowState
     private var stream: (number: UInt32, channel: any MediaChannel, generation: Int)?
     private var sink: HostPictureSink?
-    /// The Host's scale of the taken window; its pictures have this many pixels for each logical one.
-    private var scale = 1
+    /// Where the Host has the window.
+    private var placement: Placement?
     private var settle: Task<Void, Never>?
     /// The `take`, `resize` or `give` that is not answered yet.
     private var request: Task<Void, Never>?
@@ -24,6 +24,8 @@ final class HostWindowController: NSObject, NSWindowDelegate {
     private let closed: (HostWindowController) -> Void
 
     var isBusy: Bool { request != nil }
+
+    private var isSeen: Bool { window.occlusionState.contains(.visible) }
 
     /// `opened` is set for a window that the Host has already placed on its canvas.
     init(
@@ -106,7 +108,7 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         case .resize(let size): ask(size, resize: true)
         case .openStream(let placement): openStream(placement)
         case .updateStream(let placement):
-            scale = placement.scale
+            self.placement = placement
             stream.map { $0.channel.send(.geometry(placement), on: $0.number) }
         case .closeStream: closeStream()
         case .give:
@@ -144,10 +146,10 @@ final class HostWindowController: NSObject, NSWindowDelegate {
     }
 
     private func openStream(_ placement: Placement) {
-        scale = placement.scale
+        self.placement = placement
         let channel = session.media
         let generation = channel.generation
-        let sink = HostPictureSink(channel: channel, layer: view.video) { [weak self] sink, event in
+        let sink = HostPictureSink(channel: channel, layer: view.video, seen: isSeen) { [weak self] sink, event in
             self?.receive(event, from: sink)
         }
         let number = sink.open(with: .capture(placement))
@@ -175,7 +177,13 @@ final class HostWindowController: NSObject, NSWindowDelegate {
         guard sink === self.sink else { return }
         switch event {
         case .size(let width, let height):
-            view.pictureSize = CGSize(width: width / max(scale, 1), height: height / max(scale, 1))
+            if let placement {
+                // The window can have another size than the placement says: an application may change its own.
+                view.pictureSize =
+                    min(width, height) > HostPictureDecoder.smallestSide
+                    ? CGSize(width: width / placement.scale, height: height / placement.scale)
+                    : CGSize(width: placement.width, height: placement.height)
+            }
             view.hideThumbnail()
         case .title(let title): window.title = title
         case .cursor(let cursor): view.setPointer(cursor)
@@ -197,6 +205,8 @@ final class HostWindowController: NSObject, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { sizeChanged() }
 
     func windowDidChangeBackingProperties(_ notification: Notification) { sizeChanged() }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { sink?.setSeen(isSeen) }
 
     func windowDidBecomeKey(_ notification: Notification) {
         if stream != nil { view.focused() }

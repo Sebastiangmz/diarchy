@@ -106,8 +106,8 @@ cd ~/.local/bin && rm -f \
   diarchy-file-portal diarchy-file-portal-remote diarchy-file-portal-ingest \
   diarchy-windows diarchy-window-engine \
   lan-mouse sunshine
-# The list of windows a Mac held (in memory; it also vanishes at logout)
-rm -f "$XDG_RUNTIME_DIR/diarchy/windows.json"
+# The list of windows a Mac held and its lock (in memory; they also vanish at logout)
+rm -f "$XDG_RUNTIME_DIR"/diarchy/windows.{json,lock}
 ```
 
 `lan-mouse` and `sunshine` here are the files that the installers placed. `sunshine` is a wrapper script from Diarchy.

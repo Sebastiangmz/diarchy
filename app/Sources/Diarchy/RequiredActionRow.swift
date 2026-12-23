@@ -24,9 +24,11 @@ struct RequiredActionRow: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .top, spacing: 8) {
-                CodeBlock(text: action.command)
-                CopyButton(text: action.command)
+            if !action.command.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    CodeBlock(text: action.command)
+                    CopyButton(text: action.command)
+                }
             }
         }
         .padding(.vertical, 2)

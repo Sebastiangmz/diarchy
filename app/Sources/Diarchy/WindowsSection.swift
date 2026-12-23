@@ -46,6 +46,7 @@ struct WindowsSection: View {
                     Self.openPrivacySettings("Privacy_Accessibility")
                 }
             }
+            if !status.shortcutProblem.isEmpty { InlineMessage(.warning, status.shortcutProblem) }
             if status.state == .unavailable { unavailable(status.message) }
         }
         ForEach(model.windowsHostActions, id: \.id) { RequiredActionRow(action: $0) }

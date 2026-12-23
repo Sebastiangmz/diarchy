@@ -7,9 +7,8 @@ from pathlib import Path
 
 from diarchy_host import gpu, power
 from diarchy_host.common import home, resolve_bin
-from diarchy_host.windows.hypr import Hyprland, Instance
+from diarchy_host.windows.hypr import Instance
 
-_XKB = ("rules", "model", "layout", "variant", "options")
 _CARD_RE = re.compile(r"card\d+")
 
 
@@ -46,16 +45,8 @@ def render_node(pid: int) -> str | None:
     return found.render_node if found else None
 
 
-def keyboard_layout(hypr: Hyprland) -> dict[str, str]:
-    """The layout of the Host's keyboard as `XKB_DEFAULT_*`, which the engine's virtual keyboard is built from."""
-    main = next((keyboard for keyboard in hypr.keyboards() if keyboard.get("main")), None)
-    values = main if main else {name: hypr.option(f"input:kb_{name}") for name in _XKB}
-    return {f"XKB_DEFAULT_{name.upper()}": values[name] for name in _XKB if values.get(name)}
-
-
 def environment(instance: Instance) -> dict[str, str]:
     values = dict(os.environ)
-    values.update(keyboard_layout(Hyprland(instance)))
     values.update(HYPRLAND_INSTANCE_SIGNATURE=instance.signature, WAYLAND_DISPLAY=instance.wl_socket,
                   XDG_RUNTIME_DIR=str(instance.runtime))
     node = render_node(instance.pid)

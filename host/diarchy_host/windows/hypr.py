@@ -114,12 +114,6 @@ class Hyprland:
     def locked(self) -> bool:
         return bool(self.query("locked").get("locked"))
 
-    def option(self, name: str) -> str:
-        return str(self.query(f"getoption {name}").get("str") or "")
-
-    def keyboards(self) -> list[dict]:
-        return self.query("devices").get("keyboards", [])
-
 
     @property
     def lua(self) -> bool:

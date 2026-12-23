@@ -82,7 +82,7 @@ JSON lines on the helper's standard input and output; the types are in `DiarchyC
 - Diarchy.app sends `overview`, `give_back_all`, `suspend` (`reason`), `resume` and `settings` (`host_side`, `kvm`), as
   `{"do": "..."}`. The end of the input means: give everything back and exit.
 - The helper sends its status after each change: `state` (`connecting`, `ready`, `locked`, `suspended`, `unavailable`), `message`,
-  `taken`, `sent`, `can_record_screen`, `can_control`.
+  `taken`, `sent`, `can_record_screen`, `can_control`, `shortcut_problem`.
 - Before Streaming starts, Diarchy.app sends `suspend` and waits for the state `suspended`, 5 s at most. After it, `resume`.
 - The helper registers the shortcut of the overview itself. When it ends without being asked to, Diarchy.app starts it again after
   1, 2, 4 ... 60 s.
@@ -142,7 +142,7 @@ are the same in both directions: **source** is the end where the application run
 | `P` ping | both, stream 0 | u64 token |
 | `p` pong | both, stream 0 | u64 token, u64 microseconds since the epoch |
 | `C` capture | Mac to Host | JSON: a `placement` |
-| `G` geometry | Mac to Host | JSON: a new `placement` of the same window |
+| `G` geometry | Mac to Host | JSON: a new `placement` of the same window. For a Mac window only `width`, `height` and `scale` count: it changed its size, and positions (`M`) are points of that size |
 | `S` show | Mac to Host | JSON: `title`, `app`, `app_id`, `width`, `height`, `scale`, `terminal` |
 | `X` close | both | JSON: `reason`. The stream is over; nothing more is sent on it |
 | `V` video | source to sink | u32 sequence, u64 capture time in microseconds, u16 width, u16 height (pixels), u8 flags (bit 0: key frame), HEVC in Annex B form; a key frame carries VPS, SPS and PPS |

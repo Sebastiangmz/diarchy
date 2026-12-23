@@ -461,24 +461,17 @@ class MediaTests(WindowsCase):
                                 timeout=10, check=True)
         return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
-    def test_the_engine_gets_the_session_the_keyboard_and_the_card(self) -> None:
+    def test_the_engine_gets_the_session_and_the_card(self) -> None:
         values = self.media()
         self.assertEqual((values["HYPRLAND_INSTANCE_SIGNATURE"], values["WAYLAND_DISPLAY"]), (SIGNATURE, "wayland-9"))
         self.assertEqual(values["DIARCHY_RENDER_NODE"], "/dev/dri/renderD129", "the boot card")
-        self.assertEqual(values["XKB_DEFAULT_LAYOUT"], "latam")
-        self.assertNotIn("XKB_DEFAULT_VARIANT", values)
 
-    def test_the_card_named_for_hyprland_and_the_main_keyboard_win(self) -> None:
+    def test_the_card_named_for_hyprland_wins(self) -> None:
         import os
 
         (self.proc / str(os.getpid())).mkdir(parents=True)
         (self.proc / str(os.getpid()) / "environ").write_bytes(b"A=1\0AQ_DRM_DEVICES=/dev/dri/card0:/dev/dri/card1\0")
-        self.hypr.keyboards = [{"main": False, "layout": "de"},
-                               {"main": True, "layout": "us,latam", "variant": ",deadtilde", "options": "caps:escape"}]
-        values = self.media()
-        self.assertEqual(values["DIARCHY_RENDER_NODE"], "/dev/dri/renderD128")
-        self.assertEqual((values["XKB_DEFAULT_LAYOUT"], values["XKB_DEFAULT_VARIANT"], values["XKB_DEFAULT_OPTIONS"]),
-                         ("us,latam", ",deadtilde", "caps:escape"))
+        self.assertEqual(self.media()["DIARCHY_RENDER_NODE"], "/dev/dri/renderD128")
 
     def test_without_a_session_both_channels_say_so(self) -> None:
         self.tool("hyprctl", "print('[]')", "HYPRCTL_BIN")

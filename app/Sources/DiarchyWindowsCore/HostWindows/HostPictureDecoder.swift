@@ -11,6 +11,9 @@ public struct HostPictureDecoder {
         case needsKeyFrame
     }
 
+    /// The Host's encoder takes nothing narrower or lower, in pixels: a smaller window arrives magnified to it.
+    public static let smallestSide = 128
+
     private var format: CMVideoFormatDescription?
     private var asked = false
 

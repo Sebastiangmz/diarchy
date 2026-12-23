@@ -46,8 +46,6 @@ class FakeHyprland:
         self.cursor = [960, 540]
         self.rules: dict[str, tuple] = {}
         self.binds: list[dict] = []
-        self.keyboards: list[dict] = []
-        self.options = {"input:kb_layout": "latam", "input:kb_variant": ""}
         self.commands: list[str] = []
         self.journal_at_first_move: dict | None = None
         self.broken: str | None = None  # this query answers nonsense once
@@ -261,15 +259,13 @@ class FakeHyprland:
         if what == self.broken:
             self.broken = None
             return json.dumps([{"mapped": True}])
-        if what.startswith("getoption "):
-            return json.dumps({"str": self.options.get(what.split()[1], "")})
         focused = self.clients.get(self.active)
         replies = {
             "clients": list(self.clients.values()), "monitors": self.monitors,
             "workspaces": [{"id": number, "name": str(number), "monitor": monitor}
                            for number, monitor in self.workspaces.items()],
             "activewindow": focused or {}, "cursorpos": {"x": self.cursor[0], "y": self.cursor[1]},
-            "locked": {"locked": self.locked}, "binds": self.binds, "devices": {"keyboards": self.keyboards},
+            "locked": {"locked": self.locked}, "binds": self.binds,
         }
         return json.dumps(replies[what])
 
