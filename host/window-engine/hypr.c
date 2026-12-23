@@ -35,3 +35,17 @@ bool hypr_request(const char *request, char *reply, size_t size) {
     close(fd);
     return ok;
 }
+
+static bool accepted(const char *prefix, const char *dispatcher, const char *suffix) {
+    char request[256], reply[64];
+    snprintf(request, sizeof request, "%s%s%s", prefix, dispatcher, suffix);
+    return hypr_request(request, reply, sizeof reply) && !strncmp(reply, "ok", 2);
+}
+
+bool hypr_dispatch(const char *lua, const char *legacy) {
+    static bool legacy_syntax;
+    if (!legacy_syntax && accepted("eval hl.dispatch(", lua, ")")) return true;
+    if (!accepted("dispatch ", legacy, "")) return false;
+    legacy_syntax = true;
+    return true;
+}

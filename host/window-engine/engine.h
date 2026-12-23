@@ -62,6 +62,10 @@ static inline void put_u64(uint8_t *p, uint64_t v) { put_u32(p, v >> 32), put_u3
 bool json_string(const struct message *message, const char *name, char *out, size_t size); // cut between characters
 bool json_int(const struct message *message, const char *name, int *out);
 bool json_bool(const struct message *message, const char *name, bool *out);
+// What Hyprland answers is deeper than the protocol: a number with a fraction, an object in an object (as a message of its
+// own) and an array of two integers.
+bool json_number(const struct message *message, const char *name, double *out);
+bool json_pair(const struct message *message, const char *name, int *first, int *second);
 // `text` as a JSON string with its quotes, cut to fit. Returns its length.
 size_t json_quote(const char *text, char *out, size_t size);
 
@@ -71,6 +75,9 @@ struct output {
     struct wl_output *proxy;
     uint32_t global;
     char name[64];
+    int x, y;          // in the Host's layout
+    int width, height; // pixels
+    int scale;
     struct output *next;
 };
 
@@ -97,12 +104,16 @@ extern struct globals wayland;
 void wayland_connect(void); // dies without a compositor or one of the globals above
 struct output *output_named(const char *name); // NULL when there is none
 struct ext_foreign_toplevel_handle_v1 *toplevel_with_id(const char *id);
+const char *toplevel_title(const char *id); // NULL when there is none
 
 // ---------------------------------------------------------------- hypr.c
 
 // One request to Hyprland's command socket, as `hyprctl` sends it (`j/activewindow`, `dispatch ...`, `eval ...`).
 // False when it failed; `reply` is always terminated. `reply` may be NULL.
 bool hypr_request(const char *request, char *reply, size_t size);
+// A dispatcher in the syntax that the Host's configuration takes: `lua` as in `hl.dispatch(<lua>)`, `legacy` as in
+// `hyprctl dispatch <legacy>`.
+bool hypr_dispatch(const char *lua, const char *legacy);
 
 // ---------------------------------------------------------------- gpu.c
 
@@ -133,14 +144,22 @@ void stream_end(uint32_t stream, const char *reason);
 // capture.c: a Host window for the Mac. NULL on failure, after `*reason` was set.
 void *capture_open(uint32_t stream, const struct message *message, const char **reason);
 extern const struct stream_kind capture_kind;
+void captures_titled(const char *toplevel); // a window has a new title
 
 // viewer.c: a Mac window on the Host. The same.
 void *viewer_open(uint32_t stream, const struct message *message, const char **reason);
 extern const struct stream_kind viewer_kind;
 
 // ---------------------------------------------------------------- input.c
-// The Host's side of a taken window. `window` says where it is; the caller keeps it up to date and alive.
+// The Host's side of a taken window.
 
-void input_message(const struct placement *window, const struct message *message); // M L B W K N F
-void input_forget(const struct placement *window); // its stream is over: release what it holds, give focus back
-void input_stop(void);                             // the engine ends
+struct input_target {
+    struct placement window; // where it is; the caller keeps it up to date
+    int32_t x, y;            // the pointer in it, 1/256 logical pixels from its top left corner
+    bool pointed;            // it has had a position
+};
+
+void input_start(void); // reads the Host's keyboard layout and scroll speed
+void input_message(struct input_target *target, const struct message *message); // M L B W K N F
+void input_forget(struct input_target *target); // its stream is over: release what it holds, give focus back
+void input_stop(void);                          // the engine ends
