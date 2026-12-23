@@ -8,9 +8,15 @@ import Testing
 struct FakeHostPrograms {
     let directory: URL
 
+    /// The folders of this test run. They go when it ends: a program may write its log until then.
+    private static let folders: URL = {
+        atexit { try? FileManager.default.removeItem(at: FakeHostPrograms.folders) }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarchy-fake-hosts-\(UUID().uuidString)", isDirectory: true)
+    }()
+
     init(control: String = "ok", media: String = "ok") throws {
-        directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diarchy-fake-host-\(UUID().uuidString)", isDirectory: true)
+        directory = Self.folders.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Self.controlProgram.write(to: file("control.py"), atomically: true, encoding: .utf8)
         try Self.mediaProgram.write(to: file("media.py"), atomically: true, encoding: .utf8)
@@ -199,6 +205,9 @@ struct FakeHostPrograms {
             print("diarchy-windows: the window engine is not built", file=sys.stderr)
             sys.exit(1)
         while mode == "late" and not os.path.exists(os.path.join(directory, "greet")):
+            # The tests are gone, and nobody will ever say it.
+            if os.getppid() == 1:
+                sys.exit(1)
             time.sleep(0.01)
         if mode == "hang":
             time.sleep(60)
