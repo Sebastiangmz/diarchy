@@ -21,7 +21,8 @@ private final class Inbox: Sendable {
     }
 }
 
-@MainActor
+/// One at a time, like `LiveHostSessionTests`.
+@MainActor @Suite(.serialized)
 struct LiveMediaChannelTests {
     private let channel = LiveMediaChannel()
 

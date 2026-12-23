@@ -24,7 +24,9 @@ private final class Events {
     }
 }
 
-@MainActor
+/// One at a time: each test starts real programs, and all of them at once slow a small machine down for the tests that
+/// measure time.
+@MainActor @Suite(.serialized)
 struct LiveHostSessionTests {
     private let screens = Screens()
 
