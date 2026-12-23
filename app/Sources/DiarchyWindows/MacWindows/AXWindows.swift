@@ -1,14 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// The private functions this part needs, looked up by name so that a macOS without one of them is told apart.
-enum PrivateSymbol {
-    static func named<Function>(_ name: String, in library: String, as type: Function.Type) -> Function? {
-        guard let handle = dlopen(library, RTLD_LAZY), let symbol = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(symbol, to: type)
-    }
-}
-
 /// Another application's windows as Accessibility sees them.
 struct AXWindows {
     private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError

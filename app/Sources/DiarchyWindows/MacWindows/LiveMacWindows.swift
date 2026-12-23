@@ -22,20 +22,16 @@ final class LiveMacWindows: MacWindowSource {
     @ObservationIgnored private var sending: [CGWindowID: SentWindow] = [:]
     /// The sent windows as last listed: they stay listed while they are on another Space.
     @ObservationIgnored private var sentWindows: [CGWindowID: MacWindow] = [:]
-    @ObservationIgnored private var spaceObserver: (any NSObjectProtocol)?
 
     init(media: any MediaChannel) {
         self.media = media
-        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        // Never removed: this object lives as long as the program.
+        NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.sending.values.forEach { $0.spaceChanged() } }
         }
         list()
-    }
-
-    isolated deinit {
-        if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
     }
 
     func refresh(pictureWidth: Int) async {
