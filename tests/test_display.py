@@ -911,6 +911,7 @@ class DisplayCommandTests(unittest.TestCase):
              "activeWorkspace": {"id": 1}}
     VIRTUAL = {"name": "DIARCHY", "disabled": False, "width": 2560, "height": 1664, "refreshRate": 60.0,
                "x": 1536, "y": 0, "scale": 1.6, "activeWorkspace": {"id": 2}}
+    AUTO_PANEL = PANEL | {"auto": True}
 
     @staticmethod
     def rule(position: str, mode: str = "2560x1664@60", scale: str = "1.6") -> list[str]:
@@ -923,30 +924,30 @@ class DisplayCommandTests(unittest.TestCase):
 
     def test_virtual_captures_the_headless_output_next_to_the_enabled_panel(self) -> None:
         result, commands = self.virtual(
-            monitors=[self.PANEL],
+            monitors=[self.AUTO_PANEL],
             workspaces=[{"id": 1, "monitor": "eDP-1", "windows": 0}, {"id": 2, "monitor": "eDP-1", "windows": 3}],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "DIARCHY")
         self.assertEqual(commands, [
-            ["output", "create", "headless", "DIARCHY"], self.rule("-1600x0"),
+            ["output", "create", "headless", "DIARCHY"], self.rule("0x0"),
             lua_move(1, "DIARCHY"), lua_move(2, "DIARCHY"), lua_focus_monitor("DIARCHY"), lua_focus(2),
         ])
 
-    def test_virtual_is_placed_left_of_every_physical_monitor(self) -> None:
+    def test_virtual_is_placed_right_of_monitors_with_a_fixed_position(self) -> None:
         monitors = [
             self.PANEL,
-            {"name": "DP-1", "width": 2560, "height": 1440, "x": -1440, "y": 0, "scale": 1.0, "transform": 1},
-            {"name": "DP-2", "width": 3840, "height": 2160, "x": -9000, "y": 0, "scale": 2.0, "disabled": True},
+            {"name": "DP-1", "width": 2560, "height": 1440, "x": 1536, "y": 0, "scale": 1.0, "transform": 1},
+            {"name": "DP-2", "width": 3840, "height": 2160, "x": 9000, "y": 0, "scale": 2.0, "disabled": True},
         ]
-        result, commands = self.virtual(monitors=monitors)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("-3040x0"), commands)
+        after, later = self.passes(monitors)
+        self.assertEqual(self.positions(after), {"eDP-1": 0, "DP-1": 1536, "DP-2": 9000, "DIARCHY": 2976})
+        self.assertEqual(later, [])
 
     def test_virtual_rule_uses_legacy_syntax_on_a_legacy_config(self) -> None:
         result, commands = self.virtual(monitors=[self.PANEL], mode="legacy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(["keyword", "monitor", "DIARCHY,2560x1664@60,-1600x0,1.6"], commands)
+        self.assertIn(["keyword", "monitor", "DIARCHY,2560x1664@60,1536x0,1.6"], commands)
 
     def test_repeating_virtual_changes_nothing_and_leaves_the_panels_new_workspace(self) -> None:
         result, commands = self.virtual(
@@ -957,11 +958,11 @@ class DisplayCommandTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
     def test_virtual_output_with_an_old_scale_or_position_is_repaired_in_place(self) -> None:
-        for change in ({"scale": 1.0}, {"x": 0}, {"width": 1920}):
+        for change in ({"scale": 1.0}, {"x": 0}, {"x": -1600}, {"width": 1920}):
             with self.subTest(change=change):
                 result, commands = self.virtual(monitors=[self.PANEL, self.VIRTUAL | change])
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(commands, [self.rule("-1600x0")])
+                self.assertEqual(commands, [self.rule("0x0"), self.rule("1536x0")])
 
     def test_invalid_headless_settings_in_the_env_file_fall_back_to_the_defaults(self) -> None:
         result, commands = self.virtual(
@@ -969,7 +970,7 @@ class DisplayCommandTests(unittest.TestCase):
             env_file='PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=1x1@1"; os.exit()\nHEADLESS_SCALE=3\n',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("-1920x0", "1920x1080@75", "1"), commands)
+        self.assertIn(self.rule("1536x0", "1920x1080@75", "1"), commands)
 
     def test_status_with_virtual_names_the_headless_output_although_the_panel_is_enabled(self) -> None:
         result, commands = self.virtual("status", monitors=[self.PANEL])
@@ -1002,7 +1003,7 @@ class DisplayCommandTests(unittest.TestCase):
     def test_an_output_created_by_another_reconcile_is_used(self) -> None:
         result, commands = self.virtual(monitors=[self.PANEL], create_reply="error: name taken")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.rule("-1600x0"), commands)
+        self.assertIn(self.rule("1536x0"), commands)
 
     def test_an_output_removed_by_another_restore_is_not_an_error(self) -> None:
         result, _ = self.virtual(
@@ -1011,7 +1012,8 @@ class DisplayCommandTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    # --- the layout stays put although Hyprland re-places `auto` monitors after every change ----------------------
+    # --- the layout starts at 0,0, where the client's pointer works, and stays put although Hyprland re-places
+    #     `auto` monitors after every change -----------------------------------------------------------------------
 
     def passes(self, monitors: list[dict], count: int = 3, **kwargs: object) -> tuple[list[dict], list[list[str]]]:
         """Runs `reconcile` `count` times on the same Hyprland. Returns the monitors and the commands after the
@@ -1030,22 +1032,24 @@ class DisplayCommandTests(unittest.TestCase):
         return {m["name"]: m["x"] for m in monitors}
 
     def test_repeated_passes_do_not_walk_an_auto_panel_away(self) -> None:
-        monitors, later = self.passes([self.PANEL | {"auto": True}])
-        self.assertEqual(self.positions(monitors), {"eDP-1": 0, "DIARCHY": -1600})
+        monitors, later = self.passes([self.AUTO_PANEL])
+        self.assertEqual(self.positions(monitors), {"eDP-1": 1600, "DIARCHY": 0})
         self.assertEqual(later, [])
 
-    def test_a_mode_change_leaves_an_auto_panel_where_it_was(self) -> None:
-        monitors, _ = self.passes([self.PANEL | {"auto": True}], count=1)
+    def test_a_mode_change_keeps_an_auto_panel_beside_the_virtual_display(self) -> None:
+        monitors, _ = self.passes([self.AUTO_PANEL], count=1)
         other = "PHYSICAL_OUTPUT=virtual\nHEADLESS_MODE=1920x1080@60\nHEADLESS_SCALE=1\n"
         monitors, later = self.passes(monitors, env_file=other)
-        self.assertEqual(self.positions(monitors), {"eDP-1": 0, "DIARCHY": -1920})
+        self.assertEqual(self.positions(monitors), {"eDP-1": 1920, "DIARCHY": 0})
         self.assertEqual(later, [])
 
-    def test_an_output_with_the_wanted_mode_that_overlaps_nothing_is_not_moved(self) -> None:
-        walked = [self.PANEL | {"x": 8768, "auto": True}, self.VIRTUAL | {"x": 7168}]
-        result, commands = self.virtual(monitors=walked)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(commands, [])
+    def test_a_layout_that_does_not_start_at_the_origin_is_repaired_once(self) -> None:
+        for panel, virtual in ((8768, 7168), (0, -1600)):
+            with self.subTest(virtual=virtual):
+                broken = [self.AUTO_PANEL | {"x": panel}, self.VIRTUAL | {"x": virtual}]
+                monitors, later = self.passes(broken)
+                self.assertEqual(self.positions(monitors), {"eDP-1": 1600, "DIARCHY": 0})
+                self.assertEqual(later, [])
 
     # --- the focus follows the client, and the user's own choice stays --------------------------------------------
 

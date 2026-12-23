@@ -130,19 +130,42 @@ output_exists() {
       'any(.[]; .name == $output)' >/dev/null
 }
 
-# The x position of the headless output: left of the origin and of every enabled physical monitor. Hyprland puts an
-# `auto` monitor right of all others after every change, so an output on the right would push such a panel further
-# each time; on the left, the panel stays at 0.
-headless_x() {
+# The enabled monitors in layout coordinates, for the jq programs below.
+JQ_AREAS='
+  def areas:
+    [.[] | select(.name != "FALLBACK" and ((.disabled // false) | not))
+     | (.scale // 1) as $factor
+     | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
+     | {name, left: (.x // 0), top: (.y // 0)}
+     | . + {right: (.left + ($w // 0) / $factor), bottom: (.top + ($h // 0) / $factor)}];'
+
+# On top of no physical monitor, in a layout that starts at 0,0. Sunshine counts on that start: with the headless
+# output at a negative position, or with nothing at 0, the pointer of the client sticks to an edge.
+headless_is_placed() {
   printf '%s\n' "$1" |
-    "$JQ_BIN" -r --arg headless "$HEADLESS_OUTPUT" --argjson width "${HEADLESS_MODE%%x*}" \
-      --argjson scale "$HEADLESS_SCALE" '
-      [.[] | select(.name != $headless and .name != "FALLBACK" and ((.disabled // false) | not)) | .x // 0]
-      | if length == 0 then 0 else ([0, min] | min) - ($width / $scale | ceil) end'
+    "$JQ_BIN" -e --arg output "$HEADLESS_OUTPUT" "$JQ_AREAS"'
+      areas as $all
+      | ($all | map(select(.name == $output))[0]) as $a
+      | ($a != null and $a.left >= 0 and $a.top >= 0
+         and ($all | map(.left) | min) <= 0 and ($all | map(.top) | min) <= 0
+         and all($all[] | select(.name != $output);
+                 .right <= $a.left or $a.right <= .left or .bottom <= $a.top or $a.bottom <= .top))' >/dev/null
 }
 
-# The wanted mode and scale, on top of no physical monitor. Its position does not matter otherwise: moving it moves
-# `auto` monitors too.
+# At 0,0, where Hyprland moves an `auto` monitor to the right of it. A monitor with a fixed position there stays, and
+# the headless output goes right of all monitors.
+place_headless() {
+  local monitors x
+  send_headless_monitor_rule 0
+  monitors=$(monitors_json)
+  headless_is_placed "$monitors" && return 0
+  x=$(printf '%s\n' "$monitors" |
+    "$JQ_BIN" -r --arg output "$HEADLESS_OUTPUT" "$JQ_AREAS"'
+      [0, (areas[] | select(.name != $output) | .right)] | max | ceil')
+  send_headless_monitor_rule "$x"
+}
+
+# The wanted mode and scale, well placed. Such an output is not touched: moving it moves `auto` monitors too.
 headless_is_correct() {
   local monitors=$1
   [[ $HEADLESS_MODE =~ ^([0-9]+)x([0-9]+)@([0-9]+([.][0-9]+)?)$ ]] ||
@@ -158,21 +181,13 @@ headless_is_correct() {
       --argjson height "$height" \
       --argjson refresh "$refresh" \
       --argjson scale "$HEADLESS_SCALE" '
-      def area:
-        (.scale // 1) as $factor
-        | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
-        | {left: (.x // 0), top: (.y // 0)}
-        | . + {right: (.left + ($w // 0) / $factor), bottom: (.top + ($h // 0) / $factor)};
-      [.[] | select((.disabled // false) | not)] as $enabled
-      | ($enabled | map(select(.name == $output))[0]) as $virtual
-      | $virtual != null
-        and $virtual.width == $width
-        and $virtual.height == $height
-        and $virtual.refreshRate == $refresh
-        and $virtual.scale == $scale
-        and ($virtual | area) as $a
-        | all($enabled[] | select(.name != $output and .name != "FALLBACK") | area;
-              .right <= $a.left or $a.right <= .left or .bottom <= $a.top or $a.bottom <= .top)' >/dev/null
+      any(.[]; .name == $output
+        and ((.disabled // false) | not)
+        and .width == $width
+        and .height == $height
+        and .refreshRate == $refresh
+        and .scale == $scale)' >/dev/null &&
+    headless_is_placed "$monitors"
 }
 
 move_workspace() {
@@ -318,13 +333,11 @@ reconcile() {
 
   if output_exists "$HEADLESS_OUTPUT" "$monitors"; then
     existed=1
-    if ! headless_is_correct "$monitors"; then
-      send_headless_monitor_rule "$(headless_x "$monitors")"
-    fi
+    headless_is_correct "$monitors" || place_headless
   else
     take=1
     hypr_output create headless "$HEADLESS_OUTPUT"
-    send_headless_monitor_rule "$(headless_x "$monitors")"
+    place_headless
   fi
   capture_workspaces "$monitors" "$existed" "$take"
   RECONCILED_OUTPUT=$HEADLESS_OUTPUT
