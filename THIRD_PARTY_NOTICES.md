@@ -1,7 +1,8 @@
 # Third-party notices
 
 Diarchy is released under the [MIT license](LICENSE). It uses the programs below. Diarchy does not copy code or
-assets from them. It runs them as separate programs.
+assets from them. It runs them as separate programs. The only third-party files in this repository are the two Wayland
+protocol descriptions listed at the end.
 
 The Diarchy installers download Lan Mouse and Sunshine from the official upstream releases. Each download is pinned
 by version and checked against a SHA-256 value before use. The Mac installer also downloads Moonlight from the
@@ -43,6 +44,19 @@ Diarchy does not bundle Moonlight or Tailscale. The user installs Tailscale. Dia
 - Upstream: https://github.com/orchetect/MenuBarExtraAccess
 - License: MIT
 - Version: 1.3.1 (pinned in `app/Package.resolved`).
+
+## Wayland protocol descriptions
+
+The window engine is compiled from two protocol files that are copied into `host/window-engine/protocols/`. Each file
+carries its own copyright and permission notice, under the MIT license.
+
+- `virtual-keyboard-unstable-v1.xml`: Copyright (C) 2008-2011 Kristian Høgsberg, 2010-2013 Intel Corporation,
+  2012-2013 Collabora, Ltd., 2018 Purism SPC. Upstream: https://gitlab.freedesktop.org/wlroots/wlroots
+- `wlr-virtual-pointer-unstable-v1.xml`: Copyright (C) 2019 Josef Gajdusek.
+  Upstream: https://gitlab.freedesktop.org/wlroots/wlr-protocols
+
+The engine is built on your host and links the Wayland, FFmpeg, libva, libdrm and libxkbcommon libraries that are
+installed there. Diarchy does not ship or redistribute them.
 
 ## Not affiliated
 

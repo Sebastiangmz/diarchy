@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds "Diarchy.app" under app/build/ (release, arm64, ad-hoc signed).
+# Builds "Diarchy.app" under app/build/ (release, arm64, ad-hoc signed), with "Diarchy Windows.app" nested in
+# Contents/Helpers.
 #
 # Usage: build-app.sh [--install]
 #   --install   copy the bundle to ~/Applications (refuses to replace a bundle
@@ -69,20 +70,24 @@ fi
 
 swift build "${swift_args[@]}" >&2
 bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
-binary="$bin_dir/Diarchy"
-[ -f "$binary" ] || { echo "build-app.sh: built binary not found at $binary" >&2; exit 1; }
+for product in Diarchy DiarchyWindows; do
+  [ -f "$bin_dir/$product" ] || { echo "build-app.sh: built binary not found at $bin_dir/$product" >&2; exit 1; }
+done
 
 bundle="$app_dir/build/$BUNDLE_NAME"
+helper="$bundle/Contents/Helpers/Diarchy Windows.app"
 rm -rf "$bundle"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/payload"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/payload" "$helper/Contents/MacOS" "$helper/Contents/Resources"
 
-# Binary: always a copy, never a symlink.
-cp "$binary" "$bundle/Contents/MacOS/Diarchy"
-chmod +x "$bundle/Contents/MacOS/Diarchy"
+# Binaries: always a copy, never a symlink.
+cp "$bin_dir/Diarchy" "$bundle/Contents/MacOS/Diarchy"
+cp "$bin_dir/DiarchyWindows" "$helper/Contents/MacOS/DiarchyWindows"
+chmod +x "$bundle/Contents/MacOS/Diarchy" "$helper/Contents/MacOS/DiarchyWindows"
 
 # Info.plist: only @VERSION@ is substituted.
 sed "s/@VERSION@/$version/g" "$app_dir/Resources/Info.plist.template" > "$bundle/Contents/Info.plist"
-plutil -lint "$bundle/Contents/Info.plist" >&2
+sed "s/@VERSION@/$version/g" "$app_dir/Resources/WindowsHelperInfo.plist.template" > "$helper/Contents/Info.plist"
+plutil -lint "$bundle/Contents/Info.plist" "$helper/Contents/Info.plist" >&2
 
 # Icon: iconset from AppIcon.png, then iconutil.
 iconset="$work_dir/AppIcon.iconset"
@@ -92,6 +97,7 @@ for px in 16 32 128 256 512; do
   sips -z "$((px * 2))" "$((px * 2))" "$app_dir/Resources/AppIcon.png" --out "$iconset/icon_${px}x${px}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
+cp "$bundle/Contents/Resources/AppIcon.icns" "$helper/Contents/Resources/AppIcon.icns"
 
 # Payload: copies with modes preserved, minus build artifacts; scripts (no extension
 # or .sh) forced executable. host/VERSION is data and stays non-executable.
@@ -116,7 +122,9 @@ if [ -n "$offenders" ]; then
   exit 1
 fi
 
-codesign --force --deep --sign - "$bundle" >&2
+# Inside out: the outer signature seals the nested one.
+codesign --force --sign - "$helper" >&2
+codesign --force --sign - "$bundle" >&2
 codesign --verify --deep --strict "$bundle" >&2
 
 if [ "$install" -eq 1 ]; then

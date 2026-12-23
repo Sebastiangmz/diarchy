@@ -29,6 +29,7 @@ rm -rf "$HOME/Applications/Diarchy Drop.app"
 rm -rf "$HOME/Applications/Diarchy File Portal.app"
 ```
 
+Diarchy Windows, the helper that shows and passes windows, is inside `Diarchy.app` and goes with it.
 `Lan Mouse.app` and `Moonlight.app` are the upstream programs. Remove them only if you do not use them for other things.
 An old `~/Applications/Diarchy KVM.app` can exist from an earlier version. Remove it too.
 
@@ -67,13 +68,21 @@ on the host.
 
 ### Permissions and other apps
 
-- System Settings, then Privacy & Security, then Accessibility: remove Lan Mouse.
+- System Settings, then Privacy & Security, then Accessibility: remove Lan Mouse, and Diarchy and Diarchy Windows if
+  they are listed.
+- System Settings, then Privacy & Security, then Screen & System Audio Recording: remove Diarchy and Diarchy Windows
+  if they are listed. Or, for all of Diarchy's permissions at once: `tccutil reset All dev.sebastiangmz.diarchy`.
 - Tailscale and Moonlight keep their own settings. Diarchy does not install Tailscale.
 - Moonlight settings are in `~/Library/Preferences/com.moonlight-stream.Moonlight.plist`.
 
 ## 2. On the Omarchy host
 
 Run these on the host as your normal user.
+
+### Give windows back
+
+Windows that a Mac holds come back when its connection ends. To make sure none is left on a hidden output, run
+`~/.local/bin/diarchy-windows restore` before you remove anything.
 
 ### Stop and disable the units
 
@@ -95,7 +104,10 @@ cd ~/.local/bin && rm -f \
   diarchy-check-sunshine-log diarchy-check-sunshine-service \
   diarchy-clipboard-remote diarchy-file-transfer-host-doctor \
   diarchy-file-portal diarchy-file-portal-remote diarchy-file-portal-ingest \
+  diarchy-windows diarchy-window-engine \
   lan-mouse sunshine
+# The list of windows a Mac held (in memory; it also vanishes at logout)
+rm -f "$XDG_RUNTIME_DIR/diarchy/windows.json"
 ```
 
 `lan-mouse` and `sunshine` here are the files that the installers placed. `sunshine` is a wrapper script from Diarchy.

@@ -15,10 +15,11 @@ KEYS = [
     "DIARCHY_KVM_SIDE", "DIARCHY_HOST_FINGERPRINT", "DIARCHY_STREAM_RESOLUTION",
     "DIARCHY_STREAM_FPS", "DIARCHY_STREAM_OVERLAY", "DIARCHY_STREAM_OUTPUT",
     "DIARCHY_STREAM_DISPLAY", "DIARCHY_STREAM_AUDIO", "DIARCHY_STREAM_CODEC", "DIARCHY_LINK",
+    "DIARCHY_WINDOWS",
 ]
 NEW_DEFAULTS = {
     "DIARCHY_STREAM_DISPLAY": "fullscreen", "DIARCHY_STREAM_AUDIO": "1",
-    "DIARCHY_STREAM_CODEC": "auto", "DIARCHY_LINK": "1",
+    "DIARCHY_STREAM_CODEC": "auto", "DIARCHY_LINK": "1", "DIARCHY_WINDOWS": "1",
 }
 
 
@@ -139,7 +140,7 @@ class ConfigLoaderTests(unittest.TestCase):
                 'unset DIARCHY_SSH_USER DIARCHY_LAN_HOST DIARCHY_TAILSCALE_HOST DIARCHY_SSH_PORT '
                 'DIARCHY_SSH_IDENTITY_FILE DIARCHY_HOST_KEY_ALIAS DIARCHY_KVM_SIDE DIARCHY_HOST_FINGERPRINT '
                 'DIARCHY_STREAM_RESOLUTION DIARCHY_STREAM_FPS DIARCHY_STREAM_OVERLAY DIARCHY_STREAM_OUTPUT '
-                'DIARCHY_STREAM_DISPLAY DIARCHY_STREAM_AUDIO DIARCHY_STREAM_CODEC DIARCHY_LINK; '
+                'DIARCHY_STREAM_DISPLAY DIARCHY_STREAM_AUDIO DIARCHY_STREAM_CODEC DIARCHY_LINK DIARCHY_WINDOWS; '
                 f'DIARCHY_CONFIG={second} diarchy_config_load; echo "second=$DIARCHY_SSH_PORT,$DIARCHY_STREAM_FPS"'
             )
             result, _ = self.run_loader(driver=driver)
@@ -168,6 +169,7 @@ class ConfigLoaderTests(unittest.TestCase):
             ("DIARCHY_STREAM_CODEC", "auto", "auto"), ("DIARCHY_STREAM_CODEC", "H264", "H264"),
             ("DIARCHY_STREAM_CODEC", "HEVC", "HEVC"), ("DIARCHY_STREAM_CODEC", "AV1", "AV1"),
             ("DIARCHY_LINK", "0", "0"), ("DIARCHY_LINK", "1", "1"),
+            ("DIARCHY_WINDOWS", "0", "0"), ("DIARCHY_WINDOWS", "1", "1"),
         ]
         for key, value, expected in cases:
             with self.subTest(key=key, value=value):
@@ -225,6 +227,7 @@ class ConfigLoaderTests(unittest.TestCase):
             ("DIARCHY_STREAM_AUDIO", "2"), ("DIARCHY_STREAM_AUDIO", "on"),
             ("DIARCHY_STREAM_CODEC", "hevc"), ("DIARCHY_STREAM_CODEC", "VP9"),
             ("DIARCHY_LINK", "yes"), ("DIARCHY_LINK", "01"),
+            ("DIARCHY_WINDOWS", "yes"), ("DIARCHY_WINDOWS", "2"),
         ]
         for key, value in cases:
             values = {"DIARCHY_SSH_USER": "alice", "DIARCHY_LAN_HOST": "192.0.2.10", key: value}

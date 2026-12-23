@@ -290,6 +290,39 @@ class SharedConnectionTests(SharedConnectionCase):
         self.assertTrue(self.calls("command")[-1]["shared"])
 
 
+    def test_own_connection_takes_the_route_and_options_but_not_the_shared_connection(self) -> None:
+        result = self.ssh("--own", "--", "diarchy-windows", "media", stdin="frames", FAKE_UP=TAILSCALE)
+        self.assertEqual((result.returncode, result.stdout), (0, "remote output\n"), result.stderr)
+        self.assertEqual(self.calls("master"), [])
+        (command,) = self.calls("command")
+        self.assertEqual((command["shared"], command["host"], command["stdin"]), (False, TAILSCALE, "frames"))
+        for option in ("ControlMaster=no", "ControlPath=none", "StrictHostKeyChecking=yes", "ServerAliveInterval=5"):
+            self.assertIn(option, command["args"])
+        self.assertEqual(command["args"][-4:], ["diarchy", "--", "diarchy-windows", "media"])
+
+    def test_own_connection_goes_beside_a_live_shared_one_without_probing_again(self) -> None:
+        self.run_true(FAKE_UP=TAILSCALE)
+        probed = self.probes()
+        self.run_true("--own", FAKE_UP="")
+        own = self.calls("command")[-1]
+        self.assertEqual((own["shared"], own["host"]), (False, TAILSCALE))
+        self.assertEqual(self.probes(), probed)
+        self.assertEqual(len(self.calls("master")), 1)
+
+    def test_own_connection_needs_the_pinned_host_key(self) -> None:
+        (self.config_dir / "known_hosts").write_text("")
+        result = self.ssh("--own", "--", "true")
+        self.assertEqual(result.returncode, 255)
+        self.assertIn("host key not confirmed", result.stderr)
+        self.assertEqual(self.calls("command"), [])
+
+    def test_own_connection_is_only_for_a_command(self) -> None:
+        for arguments in (("--own", "--print-route"), ("--own", "--reset"), ("--reset", "--own"), ("--own",)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.ssh(*arguments).returncode, 64)
+        self.assertEqual(self.calls("command") + self.calls("master"), [])
+
+
 class LongConfigPathTests(SharedConnectionCase):
     config_dir_name = "a-configuration-folder-name-far-too-long-for-a-unix-control-socket-path"
 

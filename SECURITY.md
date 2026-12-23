@@ -16,6 +16,17 @@ This is a small volunteer project. We aim to answer within 7 days. We cannot pro
 - The host agent (`diarchy-host`) and its systemd user units.
 - The install scripts in `client/` and `host/`.
 - The clipboard and file link.
+- Window passing: the windows helper, `diarchy-windows` and the window engine.
+
+## Window passing
+
+- Both channels are SSH sessions with the pinned host key. The engine and the agent open no socket that others can
+  reach, and nothing runs as root.
+- The Mac decides which windows are shared. Input from the host reaches a Mac window only through a stream that the Mac
+  opened to show that window, and only that window's process.
+- Pictures are never written to disk or to a log. Titles are not logged.
+- A host window on the Mac, and a Mac window on the host, let the other machine see that window and type into it
+  while it is passed. Pass windows only between machines that you trust.
 
 ## Out of scope
 

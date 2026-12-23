@@ -19,6 +19,7 @@ private func onDisk() -> DiarchyConfig {
     config.streamAudio = false
     config.streamCodec = .hevc
     config.linkEnabled = false
+    config.windowsEnabled = false
     return config
 }
 
@@ -37,6 +38,7 @@ private func draft() -> DiarchyConfig {
     config.streamAudio = true
     config.streamCodec = .av1
     config.linkEnabled = true
+    config.windowsEnabled = true
     return config
 }
 
@@ -66,6 +68,7 @@ private func draft() -> DiarchyConfig {
             try store.save(onDisk())
             let saved = try store.saveSettings(draft())
             #expect(saved.linkEnabled == false)
+            #expect(saved.windowsEnabled == false)
             #expect(try store.load()?.linkEnabled == false)
         }
     }

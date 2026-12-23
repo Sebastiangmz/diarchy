@@ -4,7 +4,8 @@
 
 Diarchy is a menu-bar app for Apple Silicon Macs. It controls an Omarchy machine (Arch Linux with Hyprland) over SSH.
 You pick one mode from the menu bar: share your Mac keyboard and mouse with the host, or stream the host screen to
-your Mac. Clipboard and file transfer work between both machines in every mode, also in Off.
+your Mac. Clipboard and file transfer work between both machines in every mode, also in Off. Single windows pass
+from one machine to the other.
 
 Status: public beta (0.1.0-beta.1)
 
@@ -30,6 +31,52 @@ Diarchy does and what we measured on one pair of test machines. This player uses
   and return to the host's screen when you leave; meanwhile the host's own screen shows an empty desktop. To see the same
   on both machines, set **Stream Output** to **Automatic**. A laptop host can stream with the lid closed.
 - **Host panel.** The menu shows how the host is doing and opens a terminal on it.
+- **Windows of both computers.** One view shows every window of the Mac and the host; pass any of them to the other
+  side. See [Windows of both computers](#windows-of-both-computers).
+
+## Windows of both computers
+
+Press **Control-Command-O** (⌃⌘O), or choose **Show All Windows** in the menu. A full-screen view shows a live picture
+of every window: the Mac's on one side, the host's on the side where KVM has it. Click a window to go to it. Drag it
+to the other side, or use its button, to pass it. Type to filter, use the arrow keys to select, press Escape to close.
+
+A passed window keeps running where it was opened. Only its picture crosses, and your pointer, keys and scrolling
+cross back, all over SSH. So the application does not have to exist on both computers.
+
+- **A host window on the Mac** is a normal Mac window: resize it, tile it, close it. Closing it gives it back to the
+  host; it never closes the application. Dialogs and new windows of that application open on the Mac too.
+- **A Mac window on the host** is a normal window of the host's desktop. The original stays on the Mac.
+- **On the host,** Super + Shift + H sends the focused window to the Mac, when nothing else uses that shortcut.
+- **Give All Windows Back** in the menu returns everything. So does quitting Diarchy, a sleeping Mac or a lost
+  network: the host takes its windows back within seconds, and the Mac takes them again when it returns.
+
+### Shortcuts in a passed window
+
+| Where | Keys |
+|---|---|
+| Host window on the Mac | Command works like Control on Linux (⌘C, ⌘V, ⌘T). ⌘W closes the tab or window in the host application. In a terminal, Command + key is Control + Shift + key. Right Option is AltGr |
+| Stays with macOS there | ⌘Q (gives every window back), ⌘H, ⌘M, ⌘` and ⌘Tab. Super is never sent |
+| Mac window on the host | Control works like Command. In a terminal, Control stays Control and Control + Shift + key is Command + key. Super is Command |
+
+### Permissions
+
+macOS asks for these under the name Diarchy. Host windows on the Mac need none of them.
+
+| Permission | Why | Without it |
+|---|---|---|
+| Screen Recording | pictures of Mac windows, and showing them on the host | the view lists Mac windows by icon and application name |
+| Accessibility | clicking and typing into a Mac window from the host | a click only activates the application |
+
+### What it does not do
+
+- Sound: it plays where the application runs.
+- Dragging a window over the screen edge, or dragging files into a passed window.
+- Hiding the original of a Mac window shown on the host.
+- More than one Mac at a time.
+- Windows and Streaming together: starting Streaming brings every window home first.
+- A host whose desktop renders on an NVIDIA card (no VA-API encoder).
+
+Switch it off in Settings › Screens › Windows.
 
 ## How it works
 
@@ -49,6 +96,9 @@ flowchart LR
 The app runs the `diarchy-host` command on the host over SSH. The host command starts and stops Lan Mouse and
 Sunshine. The Mac keeps its settings in `~/.config/diarchy/diarchy.conf`. The host has no `diarchy.conf`. The app
 never runs commands as root. When a step needs root, it shows the command for you to run.
+
+For windows, the app starts its helper, Diarchy Windows, which runs `diarchy-windows` on the host over two SSH
+sessions: one places the windows, the other carries their pictures and your input. No port is opened.
 
 ## Requirements
 
@@ -110,6 +160,8 @@ What is most likely to break, and why:
 - **GPU and video encoding.** The host chooses NVENC when the GPU that renders the captured screen runs the `nvidia`
   driver, and VA-API otherwise. Other Intel or AMD GPUs, NVIDIA-only desktops and other hybrid laptops are not tested.
   There is no software-encoding fallback. If no hardware encoder is found, streaming refuses to start.
+- **Window passing** is new and was built on the hardware of the table above (Intel GPU on the host). It needs a
+  VA-API HEVC encoder on the host and builds a small engine there with Omarchy's compiler and libraries.
 - **Monitors.** The default capture output is the internal panel (for example `eDP-1`) or the virtual `DIARCHY`
   output. Desktops with outputs such as `DP-1` or `HDMI-A-1` are not tested. Set the stream output in Settings.
 - **Host system.** Omarchy (Arch Linux with Hyprland), x86_64 only. Omarchy and Hyprland change fast. Diarchy pins
