@@ -128,6 +128,34 @@ bool json_int(const struct message *message, const char *name, int *out) {
     return true;
 }
 
+static bool read_number(struct text *t, double *out) {
+    char number[32];
+    size_t length = 0;
+    skip_space(t);
+    while (t->at < t->end && length + 1 < sizeof number && *t->at && strchr("+-.0123456789eE", *t->at))
+        number[length++] = *t->at++;
+    number[length] = 0;
+    char *end;
+    double value = strtod(number, &end);
+    if (!length || *end) return false;
+    *out = value;
+    return true;
+}
+
+bool json_number(const struct message *message, const char *name, double *out) {
+    struct text t;
+    return find(message, name, &t) && read_number(&t, out);
+}
+
+bool json_pair(const struct message *message, const char *name, int *first, int *second) {
+    struct text t;
+    double a, b;
+    if (!find(message, name, &t) || !take(&t, '[') || !read_number(&t, &a) || !take(&t, ',') || !read_number(&t, &b))
+        return false;
+    *first = a, *second = b;
+    return true;
+}
+
 bool json_bool(const struct message *message, const char *name, bool *out) {
     struct text t;
     if (!find(message, name, &t)) return false;

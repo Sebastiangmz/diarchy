@@ -21,6 +21,7 @@ struct globals wayland;
 struct toplevel {
     struct ext_foreign_toplevel_handle_v1 *handle;
     char id[64];
+    char *title, *announced; // `title` is what arrived, `announced` what the last `done` made of it
     struct toplevel *next;
 };
 static struct toplevel *toplevels;
@@ -29,18 +30,25 @@ static void output_name(void *data, struct wl_output *proxy, const char *name) {
     (void)proxy;
     snprintf(((struct output *)data)->name, sizeof((struct output *)0)->name, "%s", name);
 }
-static void ignore_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t w, int32_t h, int32_t s, const char *a,
-                            const char *b, int32_t t) {
-    (void)d, (void)o, (void)x, (void)y, (void)w, (void)h, (void)s, (void)a, (void)b, (void)t;
+static void output_geometry(void *data, struct wl_output *o, int32_t x, int32_t y, int32_t w, int32_t h, int32_t s,
+                            const char *a, const char *b, int32_t t) {
+    (void)o, (void)w, (void)h, (void)s, (void)a, (void)b, (void)t;
+    struct output *output = data;
+    output->x = x, output->y = y;
 }
-static void ignore_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {
-    (void)d, (void)o, (void)f, (void)w, (void)h, (void)r;
+static void output_mode(void *data, struct wl_output *o, uint32_t flags, int32_t width, int32_t height, int32_t r) {
+    (void)o, (void)r;
+    struct output *output = data;
+    if (flags & WL_OUTPUT_MODE_CURRENT) output->width = width, output->height = height;
+}
+static void output_scale(void *data, struct wl_output *o, int32_t scale) {
+    (void)o;
+    ((struct output *)data)->scale = scale;
 }
 static void ignore_done(void *d, struct wl_output *o) { (void)d, (void)o; }
-static void ignore_scale(void *d, struct wl_output *o, int32_t s) { (void)d, (void)o, (void)s; }
 static void ignore_text(void *d, struct wl_output *o, const char *s) { (void)d, (void)o, (void)s; }
 static const struct wl_output_listener output_listener = {
-    ignore_geometry, ignore_mode, ignore_done, ignore_scale, output_name, ignore_text,
+    output_geometry, output_mode, ignore_done, output_scale, output_name, ignore_text,
 };
 
 static void toplevel_closed(void *data, struct ext_foreign_toplevel_handle_v1 *handle) {
@@ -50,16 +58,31 @@ static void toplevel_closed(void *data, struct ext_foreign_toplevel_handle_v1 *h
         break;
     }
     ext_foreign_toplevel_handle_v1_destroy(handle);
+    free(((struct toplevel *)data)->title);
+    free(((struct toplevel *)data)->announced);
     free(data);
 }
 static void toplevel_id(void *data, struct ext_foreign_toplevel_handle_v1 *handle, const char *id) {
     (void)handle;
     snprintf(((struct toplevel *)data)->id, sizeof((struct toplevel *)0)->id, "%s", id);
 }
-static void toplevel_done(void *d, struct ext_foreign_toplevel_handle_v1 *h) { (void)d, (void)h; }
-static void toplevel_text(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) { (void)d, (void)h, (void)s; }
+static void toplevel_title_changed(void *data, struct ext_foreign_toplevel_handle_v1 *handle, const char *title) {
+    (void)handle;
+    struct toplevel *toplevel = data;
+    free(toplevel->title);
+    if (!(toplevel->title = strdup(title))) die("out of memory");
+}
+static void toplevel_done(void *data, struct ext_foreign_toplevel_handle_v1 *handle) {
+    (void)handle;
+    struct toplevel *toplevel = data;
+    if (!toplevel->title || (toplevel->announced && !strcmp(toplevel->title, toplevel->announced))) return;
+    free(toplevel->announced);
+    if (!(toplevel->announced = strdup(toplevel->title))) die("out of memory");
+    captures_titled(toplevel->id);
+}
+static void ignore_app_id(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) { (void)d, (void)h, (void)s; }
 static const struct ext_foreign_toplevel_handle_v1_listener toplevel_listener = {
-    toplevel_closed, toplevel_done, toplevel_text, toplevel_text, toplevel_id,
+    toplevel_closed, toplevel_done, toplevel_title_changed, ignore_app_id, toplevel_id,
 };
 static void list_toplevel(void *data, struct ext_foreign_toplevel_list_v1 *list, struct ext_foreign_toplevel_handle_v1 *handle) {
     (void)data, (void)list;
@@ -150,8 +173,18 @@ struct output *output_named(const char *name) {
     return at;
 }
 
-struct ext_foreign_toplevel_handle_v1 *toplevel_with_id(const char *id) {
+static struct toplevel *toplevel_of(const char *id) {
     struct toplevel *at = toplevels;
     while (at && strcmp(at->id, id)) at = at->next;
-    return at ? at->handle : NULL;
+    return at;
+}
+
+struct ext_foreign_toplevel_handle_v1 *toplevel_with_id(const char *id) {
+    struct toplevel *found = toplevel_of(id);
+    return found ? found->handle : NULL;
+}
+
+const char *toplevel_title(const char *id) {
+    struct toplevel *found = toplevel_of(id);
+    return found ? found->announced : NULL;
 }

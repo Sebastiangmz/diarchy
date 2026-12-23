@@ -23,7 +23,8 @@ AVBufferRef *gpu_device(void) {
     const char *node = getenv("DIARCHY_RENDER_NODE");
     int error = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, node, NULL, 0);
     if (error < 0)
-        snprintf(problem, sizeof problem, "The host's graphics card has no video encoder that Diarchy can use (%s)", av_err2str(error));
+        snprintf(problem, sizeof problem, "The host's graphics card has no video encoder that Diarchy can use (%s)",
+                 av_err2str(error));
     return device;
 }
 

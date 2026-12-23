@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/signalfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -158,7 +159,6 @@ static void open_stream(const struct message *message) {
 }
 
 static void handle(const struct message *message) {
-    last_heard = now_us();
     if (message->type == 'C' || message->type == 'S') return open_stream(message);
     if (!message->stream) {
         if (message->type == 'P' && message->size >= 8) {
@@ -185,18 +185,26 @@ static void beat(void *data) {
     timer_start(&heartbeat, PING_EVERY_MS);
 }
 
-static volatile sig_atomic_t stopping;
-static void stop(int signal) {
-    (void)signal;
-    stopping = 1;
+// The signals that end the engine, as something to poll: none of them can slip in between a check and the wait.
+static int end_signals(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGHUP);
+    // Before the writer thread starts, which inherits the mask.
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    int fd = signalfd(-1, &set, SFD_CLOEXEC);
+    if (fd < 0) die("signalfd: %s", strerror(errno));
+    return fd;
 }
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
-    sigaction(SIGTERM, &(struct sigaction){.sa_handler = stop}, NULL);
-    sigaction(SIGINT, &(struct sigaction){.sa_handler = stop}, NULL);
+    int signals = end_signals();
     wayland_connect();
     wire_start();
+    input_start();
     static const char hello[] = "{\"protocol\":1,\"version\":\"" ENGINE_VERSION "\"}";
     _Static_assert(ENGINE_PROTOCOL == 1, "the greeting names the protocol");
     wire_send('H', 0, hello, sizeof hello - 1, NULL, 0);
@@ -204,13 +212,14 @@ int main(void) {
     heartbeat.fire = beat;
     timer_start(&heartbeat, PING_EVERY_MS);
 
-    while (!stopping) {
+    for (;;) {
         int wait = fire_timers();
         remove_ended_streams();
         while (wl_display_prepare_read(wayland.display)) wl_display_dispatch_pending(wayland.display);
         remove_ended_streams();
         wl_display_flush(wayland.display);
-        struct pollfd ready[] = {{wl_display_get_fd(wayland.display), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
+        struct pollfd ready[] = {
+            {wl_display_get_fd(wayland.display), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}, {signals, POLLIN, 0}};
         int count = poll(ready, LENGTH(ready), wait);
         if (count > 0 && ready[0].revents & POLLIN) {
             if (wl_display_read_events(wayland.display) < 0) die("Hyprland closed the connection: %s", strerror(errno));
@@ -220,7 +229,13 @@ int main(void) {
         }
         if (count < 0 && errno != EINTR) die("poll: %s", strerror(errno));
         wl_display_dispatch_pending(wayland.display);
-        if (count > 0 && ready[1].revents && !wire_read(handle)) break;
+        if (count <= 0) continue;
+        if (ready[2].revents) break;
+        if (ready[1].revents) {
+            // A large message can take long: its parts count as news from the Mac too.
+            last_heard = now_us();
+            if (!wire_read(handle)) break;
+        }
     }
     finish(0);
 }
