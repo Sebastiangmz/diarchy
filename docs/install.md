@@ -114,7 +114,8 @@ Install notes:
 - `install-host.sh` stops and removes units, commands and folders of the old `homelab-*` install. The app does this for you.
   The Mac installer removes old `homelab-*` commands and old Home Lab apps in the same way.
 - One host can pair with more than one Mac. A new authorization keeps the earlier ones. To remove a Mac, see
-  "Remove an old Mac from the host" in [uninstall.md](uninstall.md).
+  "Remove an old Mac from the host" in [uninstall.md](uninstall.md). Clipboard and files work with one Mac at a time for each
+  user account on the host: the Mac that connects last takes them over.
 
 On the Mac, the setup checklist also runs `client/install-lan-mouse.sh` (Lan Mouse app), `client/install-clipboard-file-transfer.sh`
 (the clipboard and file link, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.2.0).

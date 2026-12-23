@@ -158,11 +158,15 @@ sudo rm -f /etc/udev/rules.d/60-diarchy-uinput.rules
 sudo udevadm control --reload
 # lid policy drop-in (restores the default lid behavior after the next logind restart or reboot)
 sudo rm -f /etc/systemd/logind.conf.d/60-diarchy.conf
-# firewall rules that you added for Lan Mouse (list them first)
+# reserved Sunshine ports (the kernel forgets them after a reboot)
+sudo rm -f /etc/sysctl.d/99-diarchy-reserved-ports.conf
+# firewall rules that you added for Lan Mouse and Streaming (list them first)
 sudo ufw status numbered
 ```
 
-Delete only the `ufw` rules for UDP port 4242 that you added for Diarchy.
+Delete only the `ufw` rules that you added for Diarchy: UDP port 4242, and Sunshine's ports (TCP 47984, 47989, 48010 and
+UDP 47998-48000, 48010). If you turned Wi-Fi power saving off for Diarchy, `nmcli connection modify <name>
+802-11-wireless.powersave 0` gives the setting back to the system.
 
 ## 3. Check that nothing is left
 
