@@ -20,7 +20,7 @@ echo 10101
 """
 
 FAKE_OPEN = """\
-[[ $* == "-gj $FAKE_APP" ]] || exit 2
+[[ $* == "-gj $FAKE_APP --args daemon" ]] || exit 2
 printf 'open\\n' >>"$FAKE_LOG"
 [[ $FAKE_OPEN_MODE == slow ]] || touch "$FAKE_LAN_STATE"
 """

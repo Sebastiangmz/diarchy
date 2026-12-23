@@ -115,7 +115,8 @@ turn_on() {
     printf 'Diarchy KVM: already enabled\n'
     return 0
   fi
-  "$OPEN_BIN" -gj "$LAN_MOUSE_APP"
+  # Without `daemon` Lan Mouse shows its window, also when it is opened hidden (-j).
+  "$OPEN_BIN" -gj "$LAN_MOUSE_APP" --args daemon
   for _ in {1..30}; do
     is_running && break
     "$SLEEP_BIN" 0.1
