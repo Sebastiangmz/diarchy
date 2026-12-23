@@ -39,6 +39,8 @@ down() {
   for pid in $(grep -lzxF "DIARCHY_LAB=$name" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
     [[ $pid == "$$" || $pid == "$BASHPID" ]] || kill "$pid" 2>/dev/null || true
   done
+  # Except sway: it has a capability, which hides its environment.
+  pkill -xf "sway -c $work/sway.conf" || true
   sleep 0.3
   rm -rf -- "$runtime"
 }
