@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# diarchy-ssh [--route auto|lan|tailscale] -- <remote words...>
+# diarchy-ssh [--route auto|lan|tailscale] [--own] -- <remote words...>
 # diarchy-ssh [--route auto|lan|tailscale] --print-route
 # diarchy-ssh --reset
 # Run a command on the host over one shared ssh connection, kept in <config dir>/run. A live connection is used as it
 # is; without one a route is selected and a connection started, and if that fails the command runs on its own.
-# --print-route only prints route=lan|tailscale|none. --reset closes the shared connection.
+# --own gives the command a connection of its own, over the same route, so that what it sends never waits behind the
+# other commands of the shared one. --print-route only prints route=lan|tailscale|none. --reset closes the shared
+# connection.
 set -euo pipefail
 
 usage() {
-  printf 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale] (-- <remote words...> | --print-route) | --reset\n' >&2
+  printf 'diarchy-ssh: usage: diarchy-ssh [--route auto|lan|tailscale] ([--own] -- <remote words...> | --print-route) | --reset\n' >&2
   exit 64
 }
 
 mode=auto
 separator_seen=0
 print_route=0
+own=0
 reset=0
 if [[ $# -eq 1 && $1 == --reset ]]; then
   reset=1
@@ -31,6 +34,10 @@ while [[ $# -gt 0 ]]; do
       print_route=1
       shift
       ;;
+    --own)
+      own=1
+      shift
+      ;;
     --)
       separator_seen=1
       shift
@@ -43,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ $reset -eq 0 ]]; then
   if [[ $print_route -eq 1 ]]; then
-    [[ $separator_seen -eq 0 && $# -eq 0 ]] || usage
+    [[ $separator_seen -eq 0 && $# -eq 0 && $own -eq 0 ]] || usage
   else
     [[ $separator_seen -eq 1 ]] || usage
   fi
@@ -164,7 +171,9 @@ if master_current && [[ $mode == auto || $mode == "$master_route" ]]; then
     exit 0
   fi
   diarchy_route_use "$master_route" "$master_host"
-  connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+  [[ $own -eq 1 ]] || connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+  # The route's options keep this connection out of the shared one.
+  connect "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
 fi
 
 if ! diarchy_route_choose "$mode" 2>"$diag_file"; then
@@ -185,8 +194,10 @@ if ! diarchy_host_key_pinned "$DIARCHY_HOST_KEY_ALIAS"; then
   exit 255
 fi
 
-start_master
-if master_current && [[ "$master_route" == "$DIARCHY_ROUTE_NAME" ]]; then
-  connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+if [[ $own -eq 0 ]]; then
+  start_master
+  if master_current && [[ "$master_route" == "$DIARCHY_ROUTE_NAME" ]]; then
+    connect -o "$control_option" "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
+  fi
 fi
 connect "${diarchy_ssh_options[@]}" -o ConnectTimeout=5 "$DIARCHY_SSH_ALIAS" -- "$@"
