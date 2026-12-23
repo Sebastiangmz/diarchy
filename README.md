@@ -65,7 +65,7 @@ macOS asks for these under the name Diarchy. Host windows on the Mac need none o
 | Permission | Why | Without it |
 |---|---|---|
 | Screen Recording | pictures of Mac windows, and showing them on the host | the view lists Mac windows by icon and application name |
-| Accessibility | clicking and typing into a Mac window from the host | a click only activates the application |
+| Accessibility | clicking and typing into a Mac window from the host; taking the pointer to a host window | a click only activates the application, and the pointer stays on the Mac |
 
 ### What it does not do
 
@@ -74,6 +74,7 @@ macOS asks for these under the name Diarchy. Host windows on the Mac need none o
 - Hiding the original of a Mac window shown on the host.
 - The shape of the pointer in a host window: it is always the arrow.
 - Moving a Mac window by its title bar from the host, or answering an alert that blocks its whole application.
+- Menus and tooltips of X11 applications: they work only on the host's own screen.
 - More than one Mac at a time.
 - Windows and Streaming together: starting Streaming brings every window home first.
 - A host whose desktop renders on an NVIDIA card (no VA-API encoder).
