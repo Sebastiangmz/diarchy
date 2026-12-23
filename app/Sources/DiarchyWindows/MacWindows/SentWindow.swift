@@ -13,11 +13,13 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     let id: CGWindowID
+    private let pid: pid_t
     private let queue = DispatchQueue(label: "dev.sebastiangmz.diarchy.windows.send", qos: .userInteractive)
     private let media: any MediaChannel
     private let inputQueue: InputQueue
     private let input: InputTarget
     private let application: AXWindows
+    /// The window and what macOS ties to it, wherever it is.
     private let filter: SCContentFilter
     /// The Host began to show the window, or lost it with the connection.
     private let hostShows: @Sendable (Bool) -> Void
@@ -30,8 +32,11 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// The last changed picture or input from the Host.
     private var lastUse = ContinuousClock.now
     /// Where the window is in what ScreenCaptureKit captures: not at the corner when something hangs out to the left or
-    /// above.
+    /// above, or while a menu is open.
     private var offset = CGPoint.zero
+    private var menuIsOpen = false
+    /// While a menu is open its application is captured instead, on the display with this frame.
+    private var display: CGRect?
     /// Pixels the Host can show; zero until it says.
     private var viewSize = CGSize.zero
     private var stream: UInt32?
@@ -53,6 +58,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         input: InputTarget, hostShows: @escaping @Sendable (Bool) -> Void, ended: @escaping @Sendable (SentWindow) -> Void
     ) {
         id = window.id
+        pid = window.pid
         self.filter = filter
         self.media = media
         self.inputQueue = inputQueue
@@ -192,12 +198,47 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     private func follow(_ frame: CGRect) -> Bool {
-        let all = WindowList.attached(to: id).reduce(frame) { $0.union($1.frame) }
+        let all = display ?? WindowList.attached(to: id).reduce(frame) { $0.union($1.frame) }
         let moved = CGPoint(x: frame.minX - all.minX, y: frame.minY - all.minY)
         guard moved != offset else { return false }
         offset = moved
         reconfigure()
         return true
+    }
+
+    private func followMenus(_ frame: CGRect) {
+        let isOpen = !WindowList.menus(of: pid, on: frame).isEmpty
+        guard isOpen != menuIsOpen else { return }
+        menuIsOpen = isOpen
+        guard isOpen else { return show(filter, on: nil, frame: frame) }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, _ in
+            guard let self, let content else { return }
+            // Read here and used on the queue only.
+            nonisolated(unsafe) let read = content
+            queue.async { self.showMenus(read) }
+        }
+    }
+
+    private func showMenus(_ content: SCShareableContent) {
+        guard menuIsOpen, let window = content.windows.first(where: { $0.windowID == id }),
+            let application = window.owningApplication,
+            let screen = content.displays.first(where: { $0.frame.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) })
+        else { return }
+        // The whole application, so that submenus come by themselves, without its other windows.
+        let shown = Set(WindowList.attached(to: id).map(\.id) + [id])
+        let others = content.windows.filter {
+            $0.owningApplication?.processID == pid && $0.windowLayer < MacWindowRules.menuLayer && !shown.contains($0.windowID)
+        }
+        show(
+            SCContentFilter(display: screen, including: [application], exceptingWindows: others), on: screen.frame,
+            frame: window.frame)
+    }
+
+    private func show(_ filter: SCContentFilter, on display: CGRect?, frame: CGRect) {
+        guard let capture else { return }
+        self.display = display
+        capture.updateContentFilter(filter) { _ in }
+        _ = follow(frame)
     }
 
     private func used() {
@@ -298,6 +339,7 @@ final class SentWindow: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
                 media.send(.geometry(size), on: stream)
             }
         }
+        followMenus(window.frame)
         // The size can have changed, or the window can have been still long enough.
         reconfigure()
     }

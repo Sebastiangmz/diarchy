@@ -24,6 +24,17 @@ final class AXWindows {
         AXUIElementSetMessagingTimeout(application, 0.25)
     }
 
+    /// Asks the application something and waits as long as it takes. macOS looks up the permission for each application at
+    /// the first question, and the first click from the Host must not wait for that, or be dropped because of it.
+    static func meet(_ pid: pid_t) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let application = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(application, 5)
+            var value: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(application, kAXFrontmostAttribute as CFString, &value)
+        }
+    }
+
     var isFrontmost: Bool { value(of: application, kAXFrontmostAttribute) as? Bool == true }
     var isHidden: Bool { value(of: application, kAXHiddenAttribute) as? Bool == true }
 

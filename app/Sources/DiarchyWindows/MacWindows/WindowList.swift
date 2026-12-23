@@ -22,7 +22,11 @@ enum WindowList {
 
     static func onScreen() -> [WindowRecord] { records(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)) }
 
-    /// The windows that hang from a window (menus, popovers, sheets, child windows), front to back. ScreenCaptureKit
+    static func menus(of pid: pid_t, on frame: CGRect) -> [WindowRecord] {
+        MacWindowRules.menus(onScreen(), of: pid, on: frame)
+    }
+
+    /// The windows that hang from a window (popovers, sheets, child windows, menus of panels), front to back. ScreenCaptureKit
     /// puts them in its picture, and widens the picture when they reach out of it.
     static func attached(to window: CGWindowID) -> [WindowRecord] {
         guard let connection, let associated,

@@ -132,6 +132,7 @@ final class LiveMacWindows: MacWindowSource {
             Task { @MainActor in self?.forget(ended) }
         }
         sending[id] = sent
+        AXWindows.meet(window.pid)
         do {
             try await sent.start()
         } catch {

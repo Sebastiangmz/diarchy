@@ -87,4 +87,16 @@ struct MacWindowRulesTests {
         #expect(window.frame == CGRect(x: 0, y: 33, width: 1470, height: 923))
         #expect(listed().first?.terminal == false)
     }
+
+    /// macOS ties a menu to a panel, but not to an ordinary window, so it is found by its place.
+    @Test func theMenusOfAWindowAreThoseOfItsApplicationThatLieOnIt() {
+        let window = CGRect(x: 100, y: 100, width: 800, height: 600)
+        let on = CGRect(x: 60, y: 300, width: 200, height: 150), beside = CGRect(x: 950, y: 300, width: 200, height: 150)
+        let records = [
+            entry(1, pid: 11, layer: 101, bounds: on), entry(2, pid: 11, layer: 101, bounds: beside),
+            entry(3, pid: 12, layer: 101, bounds: on), entry(4, pid: 11, layer: 101, alpha: 0, bounds: on),
+            entry(5, pid: 11, bounds: on),
+        ].compactMap(WindowRecord.init)
+        #expect(MacWindowRules.menus(records, of: 11, on: window).map(\.id) == [1])
+    }
 }

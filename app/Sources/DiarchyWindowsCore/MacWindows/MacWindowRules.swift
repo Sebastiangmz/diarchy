@@ -67,6 +67,14 @@ public enum MacWindowRules {
         }
     }
 
+    /// The level of open menus.
+    public static let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+
+    /// The open menus over a window, front to back. macOS ties a menu to a panel, but not to an ordinary window.
+    public static func menus(_ records: [WindowRecord], of pid: pid_t, on frame: CGRect) -> [WindowRecord] {
+        records.filter { $0.pid == pid && $0.layer == menuLayer && $0.alpha > 0 && $0.frame.intersects(frame) }
+    }
+
     private static let terminals: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
         "com.github.wez.wezterm", "dev.warp.Warp-Stable", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio",

@@ -183,12 +183,13 @@ final class InputTarget: @unchecked Sendable {
 
     /// The window an event at `point` is for: the sent one, or one attached to it that is in front there.
     private func aim(at point: CGPoint, sent: CGRect) -> Aim {
-        guard let front = WindowList.attached(to: window).first(where: { $0.frame.contains(point) }) else {
+        let others = WindowList.menus(of: pid, on: sent) + WindowList.attached(to: window)
+        guard let front = others.first(where: { $0.frame.contains(point) }) else {
             return Aim(window: window, origin: sent.origin)
         }
         // macOS can put a window of its own look in front of a sheet, and the application knows which one takes the
         // click. For a menu (above the normal level) it names the window the menu came from instead.
-        if front.layer < Int(CGWindowLevelForKey(.popUpMenuWindow)), let hit = application.window(at: point), hit != window,
+        if front.layer < MacWindowRules.menuLayer, let hit = application.window(at: point), hit != window,
             let entry = WindowList.entry(of: hit)
         {
             return Aim(window: hit, origin: entry.frame.origin)
