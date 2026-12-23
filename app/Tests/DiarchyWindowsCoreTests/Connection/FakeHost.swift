@@ -162,9 +162,6 @@ struct FakeHostPrograms {
         import json, os, struct, sys, time
 
         directory = os.path.dirname(os.path.abspath(__file__))
-        # The clock of this Host is ahead of the Mac's.
-        AHEAD = 5.0
-
         def log(*words):
             with open(os.path.join(directory, "media.log"), "a") as file:
                 file.write(" ".join(str(word) for word in words) + "\n")
@@ -174,7 +171,7 @@ struct FakeHostPrograms {
             sys.stdout.buffer.flush()
 
         def micros():
-            return int((time.time() + AHEAD) * 1e6)
+            return int(time.time() * 1e6)
 
         def read(count):
             data = sys.stdin.buffer.read(count)

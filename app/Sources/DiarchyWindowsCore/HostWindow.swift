@@ -67,6 +67,22 @@ public struct Placement: Codable, Equatable, Sendable {
     }
 }
 
+extension Placement {
+    /// Sizes are divided by the scale, so a placement without size from a broken Host is not read at all.
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            address: try fields.decode(String.self, forKey: .address),
+            toplevel: try fields.decode(String.self, forKey: .toplevel),
+            output: try fields.decode(String.self, forKey: .output), x: try fields.decode(Int.self, forKey: .x),
+            y: try fields.decode(Int.self, forKey: .y), width: try fields.decode(Int.self, forKey: .width),
+            height: try fields.decode(Int.self, forKey: .height), scale: try fields.decode(Int.self, forKey: .scale))
+        guard width > 0, height > 0, scale > 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "no size"))
+        }
+    }
+}
+
 /// A screen of the Mac, for `hello`: points and backing scale.
 public struct MacScreen: Codable, Equatable, Sendable {
     public var width: Int
