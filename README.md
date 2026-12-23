@@ -27,7 +27,8 @@ Diarchy does and what we measured on one pair of test machines. This player uses
 - **LAN or Tailscale.** Diarchy uses the local network when it can and your Tailscale network otherwise. It finds the
   host again when its LAN address changes.
 - **Virtual display.** The stream can use a display with the size of your Mac. Your windows move to it when you connect
-  and return to the host's screen when you leave. A laptop host can stream with the lid closed.
+  and return to the host's screen when you leave; meanwhile the host's own screen shows an empty desktop. To see the same
+  on both machines, set **Stream Output** to **Automatic**. A laptop host can stream with the lid closed.
 - **Host panel.** The menu shows how the host is doing and opens a terminal on it.
 
 ## How it works
@@ -93,13 +94,14 @@ When all eight steps pass, pick a mode in the menu bar. KVM needs the Accessibil
 | Host | GPU | Mac | macOS | KVM | Clipboard and files | Streaming | Lid closed | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | MSI Cyborg 15 (Omarchy) | Intel iGPU + NVIDIA dGPU | MacBook Pro, M-series | 14 or later | works | works | works | works | maintainer |
+| MSI Cyborg 15 (Omarchy) | Intel iGPU + NVIDIA dGPU | MacBook Air, M5 | 27.3 | works | works | works | untested | maintainer |
 
 The source is [docs/compat/matrix.yml](docs/compat/matrix.yml). A missing row means unknown, not unsupported.
 Send a row with the [hardware report form](.github/ISSUE_TEMPLATE/hardware-report.yml).
 
 ## Known limitations
 
-**Tested on exactly one setup:** one Apple Silicon Mac and one Omarchy laptop (Intel iGPU and NVIDIA dGPU, hybrid).
+**Tested with one host only:** an Omarchy laptop (Intel iGPU and NVIDIA dGPU, hybrid), and the Macs in the table above.
 Everything else is untested, not supported. If it works for you, or does not, send a hardware report. That is the
 most useful help right now.
 
