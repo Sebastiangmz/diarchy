@@ -14,10 +14,11 @@ Three parts, each useful alone:
    closed, and the usual Mac shortcuts work in it.
 2. **Overview.** A full-screen panel with a live picture of every window of both computers. Click: go to it. Drag to the
    other side: pass it.
-3. **Mac window on the Host.** It becomes a normal window of the Host's desktop. The original stays where it is on the Mac.
+3. **Mac window on the Host.** It becomes a normal window of the Host's desktop. On the Mac a card lies over it, with a
+   button to bring it back.
 
 Not in this version: sound (it plays where the application runs), dragging a window over the screen edge, files dragged
-into a passed window, hiding the original of a Mac window, more than one Mac.
+into a passed window, more than one Mac.
 
 ## 2. Words
 
@@ -274,8 +275,8 @@ stderr. Its sources are split by job; `engine.h` is the contract between them.
 - Drag to the other area: pass it. Each card also has a button for that.
 - Typing filters by title and application. Arrow keys select. Escape closes.
 - Pictures refresh about once a second while the panel is open. Nothing is captured while it is closed.
-- Without the Screen Recording permission Mac windows appear with icon and application name. Without Accessibility a click activates the
-  application only. The panel says what is missing and opens the right page of System Settings.
+- Without the Screen Recording permission Mac windows appear with icon and application name. Without the permission to control
+  applications a click activates the application only. The panel says what is missing and opens the right page of System Settings.
 
 ### 8.3 Shortcuts in a Host window
 
@@ -290,9 +291,21 @@ Control + Shift + key becomes Command + key. Control + Tab stays as it is. Super
 ### 8.4 Mac window on the Host
 
 - `ScreenCaptureKit` captures the one window, also when others cover it. `VideoToolbox` encodes HEVC with low latency.
-- Before the first input: activate the application and raise the window. Then post events to its process only.
+- macOS ties a menu to a panel but not to an ordinary window. While a menu of the application lies on the window, the application
+  is captured inside the window's frame, without its other windows, and clicks on the menu go to the menu. What reaches out of the
+  window is cut off.
+- **The card.** macOS has no way to hide a window that goes on drawing: a minimised one stands still, and one moved off the screen
+  opens its menus where the Host does not see them. So a panel lies directly over the window and follows its place, size and order
+  30 times a second. It is not opaque, because an application under an opaque window is told that nobody sees it. For half a second
+  around the moment the Host brings the window to the front it floats over everything, and also while a window manager shows a
+  copy of the window (HyprMac does for a floating window under a tile). Its button stops sending and activates the window. When the
+  Host has been gone for 3 s the card leaves until it is back. Menus open over the card, so they show on the Mac too.
+- Before the first input: activate the application and raise the window. Then post events to its process only. An application that
+  takes longer than 1 s to answer gets no input for the next second. The first question is asked when the window is sent.
 - A key that stays down repeats with the user's repeat delay and rate, because posted events do not repeat by themselves.
-- Needs Screen Recording and Accessibility. The private functions that name a window to macOS are looked up when the program runs;
+- Needs Screen Recording and the permission to control applications: Accessibility until macOS 26, Device Control and Data Access in
+  27.0, System & App Protection Override since 27.3, there with Bypass System Protections, because with chosen applications only
+  macOS is reported to refuse posted events (not measured here; `send` asks for it). The private functions that name a window to macOS are looked up when the program runs;
   on a macOS without them sending is refused with a message.
 - Not possible from the Host: moving the window by its title bar, and an alert that blocks the whole application.
 - After a lost connection the window goes over again.

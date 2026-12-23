@@ -11,6 +11,9 @@ final class AXWindows {
         as: GetWindow.self)
     static var isSupported: Bool { windowID != nil }
 
+    /// How long to wait for an answer. Input waits with it: on a busy Mac a click comes late rather than not at all.
+    private static let limit = Duration.seconds(1)
+
     private let pid: pid_t
     private let application: AXUIElement
     /// An application that did not answer is not asked again for a second: each question to a hung one costs the whole
@@ -21,7 +24,7 @@ final class AXWindows {
     init(pid: pid_t) {
         self.pid = pid
         application = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(application, 0.25)
+        AXUIElementSetMessagingTimeout(application, Float(Self.limit / .seconds(1)))
     }
 
     /// Asks the application something and waits as long as it takes. macOS looks up the permission for each application at
@@ -82,7 +85,7 @@ final class AXWindows {
         let start = ContinuousClock.now
         let error = question()
         // The error alone does not tell: an application can also refuse at once.
-        if error == .cannotComplete, ContinuousClock.now - start >= .milliseconds(200) {
+        if error == .cannotComplete, ContinuousClock.now - start >= Self.limit * 0.8 {
             silentUntil = .now + .seconds(1)
         }
         return error == .success

@@ -136,6 +136,11 @@ Mac windows from the host, allow Diarchy under System Settings, then Privacy & S
 Recording and in Accessibility. Settings › Screens shows a button for each permission that is missing. After you allow
 Screen Recording, quit Diarchy and open it again.
 
+Since macOS 27.3 the second one is called System & App Protection Override, and macOS does not ask by itself. Press the
+button in Settings › Screens, then **+** on the page that opens, choose Diarchy under Recently Requested, then **Bypass System
+Protections**. It gives Diarchy control of all your apps. With **Choose Apps** the clicks and keys that
+come from the host may not arrive.
+
 The app is ad-hoc signed, so macOS may not keep these permissions across versions. If a permission shows as allowed
 but the feature says it is off, remove Diarchy from that list and allow it again.
 

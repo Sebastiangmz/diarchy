@@ -45,7 +45,8 @@ cross back, all over SSH. So the application does not have to exist on both comp
 
 - **A host window on the Mac** is a normal Mac window: resize it, tile it, close it. Closing it gives it back to the
   host; it never closes the application. Dialogs and new windows of that application open on the Mac too.
-- **A Mac window on the host** is a normal window of the host's desktop. The original stays on the Mac.
+- **A Mac window on the host** is a normal window of the host's desktop. On the Mac a card lies in its place, with a
+  **Bring Back** button; its menus show on both.
 - **On the host,** Super + Shift + H sends the focused window to the Mac, when nothing else uses that shortcut.
 - **Give All Windows Back** in the menu returns everything. So does quitting Diarchy, a sleeping Mac or a lost
   network: the host takes its windows back within seconds, and the Mac takes them again when it returns.
@@ -66,13 +67,13 @@ none of them.
 | Permission | Why | Without it |
 |---|---|---|
 | Screen Recording | pictures of Mac windows, and showing them on the host | the view lists Mac windows by icon and application name |
-| Accessibility | clicking and typing into a Mac window from the host; taking the pointer to a host window | a click only activates the application, and the pointer stays on the Mac |
+| Accessibility (since macOS 27.3: System & App Protection Override) | clicking and typing into a Mac window from the host; taking the pointer to a host window | a click only activates the application, and the pointer stays on the Mac |
 
 ### What it does not do
 
 - Sound: it plays where the application runs.
 - Dragging a window over the screen edge, or dragging files into a passed window.
-- Hiding the original of a Mac window shown on the host.
+- A menu of a Mac window that reaches out of the window is cut off on the host.
 - The shape of the pointer in a host window: it is always the arrow.
 - Moving a Mac window by its title bar from the host, or answering an alert that blocks its whole application.
 - Menus and tooltips of X11 applications: they work only on the host's own screen.

@@ -68,8 +68,8 @@ on the host.
 
 ### Permissions and other apps
 
-- System Settings, then Privacy & Security, then Accessibility: remove Lan Mouse, and Diarchy and Diarchy Windows if
-  they are listed.
+- System Settings, then Privacy & Security, then Accessibility (since macOS 27.3 System & App Protection
+  Override): remove Lan Mouse, and Diarchy and Diarchy Windows if they are listed.
 - System Settings, then Privacy & Security, then Screen & System Audio Recording: remove Diarchy and Diarchy Windows
   if they are listed. Or, for all of Diarchy's permissions at once: `tccutil reset All dev.sebastiangmz.diarchy`.
 - Tailscale and Moonlight keep their own settings. Diarchy does not install Tailscale.
