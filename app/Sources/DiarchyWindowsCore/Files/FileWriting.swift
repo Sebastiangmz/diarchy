@@ -231,9 +231,7 @@ final class FileWriting: FileArriving {
             guard !state.listed else { throw Self.broken }
             for entry in entries {
                 // Items come with the offer alone, and a folder before what it holds.
-                guard let folder = state.nodes[entry.folder], folder.entry.isFolder,
-                    !state.items[folder.item].complete
-                else { throw Self.broken }
+                guard let folder = state.nodes[entry.folder], folder.entry.isFolder else { throw Self.broken }
                 try Self.add(entry, to: folder.item, depth: folder.depth + 1, name: entry.name, in: &state)
             }
             try Self.checkSpace(state, freeSpace(hidden))

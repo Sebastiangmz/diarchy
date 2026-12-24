@@ -133,7 +133,9 @@ final class FileReading: FileSending {
         for index in files.filter({ sources[$0].entry.size == 0 }) + files.filter({ sources[$0].entry.size > 0 }) {
             if isStopped { return }
             let entry = sources[index].entry
+            // Not blocking for the open alone: a pipe may have taken the file's place.
             let descriptor = folders.open(index, flags: O_RDONLY | O_NONBLOCK)
+            if descriptor >= 0 { _ = fcntl(descriptor, F_SETFL, 0) }
             let complete = descriptor >= 0 ? sendData(of: entry, from: descriptor, on: stream, send) : false
             if descriptor >= 0 { close(descriptor) }
             guard let complete else { return }

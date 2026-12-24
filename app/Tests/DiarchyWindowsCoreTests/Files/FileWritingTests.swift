@@ -111,6 +111,14 @@ struct FileWritingTests {
         #expect(arriving.addresses[3].names == [".H 2", ".h", "X 3", "x", "x 2"].sorted())
     }
 
+    @Test func aTakenNameOfTheLongestKindIsShortenedForItsNumber() throws {
+        let long = String(repeating: "a", count: 251) + ".txt"
+        let arriving = try receive([entry(1, long), entry(2, long)])
+        for number: UInt32 in [1, 2] { try arriving.receive(.fileEnd(entry: number, complete: true)) }
+        #expect(arriving.items[1].name == String(repeating: "a", count: 249) + " 2.txt")
+        #expect(arriving.addresses.map(\.exists) == [true, true])
+    }
+
     @Test func anItemNameMayNotBeSomethingElse() {
         for name in ["", ".", "..", "a/b", "../a"] {
             #expect(throws: FileProblem.self) { _ = try receive([entry(1, name)]) }
