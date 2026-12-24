@@ -26,13 +26,15 @@ sys.path.insert(0, str(HERE))
 
 
 def window_main() -> None:
-    """test_files.py LOG TITLE --window [PATH...]: takes dropped files, and gives PATHs to who drags from it."""
+    """test_files.py LOG TITLE --window [--slow] [PATH...]: takes dropped files, and gives PATHs to who drags from it.
+    With `--slow` it takes a second to say what it gives."""
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     from gi.repository import Gdk, GLib, Gtk
 
-    log_path, title, paths = sys.argv[1], sys.argv[2], sys.argv[4:]
+    log_path, title, paths = sys.argv[1], sys.argv[2], [each for each in sys.argv[4:] if each != "--slow"]
+    slow = "--slow" in sys.argv
     log = open(log_path, "w", buffering=1)
 
     def note(**values) -> None:
@@ -46,7 +48,7 @@ def window_main() -> None:
     if paths:
         window.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY)
         uris = [GLib.filename_to_uri(path) for path in paths]
-        window.connect("drag-data-get", lambda w, c, data, i, t: data.set_uris(uris))
+        window.connect("drag-data-get", lambda w, c, data, i, t: (slow and time.sleep(1), data.set_uris(uris)))
         window.connect("drag-begin", lambda w, c: note(begin=True))
     window.connect("draw", lambda *a: note(frames=1))
     window.show_all()
@@ -354,7 +356,7 @@ class FilesTest(unittest.TestCase):
         mac.settings(edge, carry)
         return mac
 
-    def window(self, title: str, middle: tuple, *give: pathlib.Path) -> Window:
+    def window(self, title: str, middle: tuple, *give: pathlib.Path | str) -> Window:
         window = Window(title, "--window", *map(str, give), script=__file__)
         self.addCleanup(window.close)
         target = f'window = "address:{window.address}"'
@@ -584,6 +586,29 @@ class FilesTest(unittest.TestCase):
         mac.send("R", 2, bytes([DROPPED]))
         self.assertEqual(mac.received("X"), [])
         self.assertEqual(a.read_bytes(), b"abc" * 100_000)
+
+    def test_let_go_before_the_list_is_there(self) -> None:
+        a, = self.originals(a=b"abc")
+        mac = self.mac()
+        self.window("giver", GIVER, "--slow", a)
+        self.drag_out(mac)
+        self.release()
+        self.assertEqual(mac.received("O"), [])
+        mac.wait("T", 2)
+        self.assertEqual(mac.content(2), {"a": b"abc"})
+
+    def test_a_drag_with_nothing_to_send_is_refused(self) -> None:
+        link = self.service.home / "link"
+        link.symlink_to("nowhere")
+        mac = self.mac()
+        self.window("giver", GIVER, link)
+        self.drag_out(mac)
+        eventually(lambda: "Not sent to the Mac" in self.service.told(), what="the notice")
+        self.devices.move(1, 600)
+        time.sleep(0.2)
+        self.release()
+        self.assertEqual(mac.received("O") + mac.received("T"), [])
+        self.assertEqual(self.service.told().count("Not sent"), 1)
 
     def test_a_drag_that_leaves_the_edge_is_stopped(self) -> None:
         a, = self.originals(a=b"abc")

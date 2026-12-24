@@ -233,6 +233,7 @@ static void still_hanging(void *data) {
 
 static void drag_begin(uint32_t stream, const char *uris) {
     if (drag.stream) drag_over(drag_taken());
+    timer_stop(&finishing.timer); // it was for a drag that the new one replaces
     drag.stream = stream;
     drag.began_ms = now_ms();
     drag.released_ms = 0;

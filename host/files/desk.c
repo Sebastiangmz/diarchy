@@ -210,9 +210,10 @@ static void list_read(void) {
         if (got > 0 && (hover.size += got) <= LIST_LIMIT) continue;
         if (got < 0 && (errno == EAGAIN || errno == EINTR)) return;
         list_close();
-        if (got != 0 || !hover.size) {
+        // What cannot be read counts as a list of nothing, which is refused once and not asked for again.
+        if (got != 0) {
             note("the list of a drag could not be read");
-            return;
+            hover.size = 0;
         }
         break;
     }
@@ -358,7 +359,13 @@ static const struct wl_data_device_listener device_listener = {device_offer, dev
 
 static void strip_destroy(void) {
     if (!strip.surface) return;
-    if (hover.offer) hover_reset();
+    if (hover.offer) {
+        struct offer *offer = hover.offer;
+        bool dropped = hover.dropped;
+        hover_reset();
+        // A dropped drag is over and waits to hear it: until then the compositor gives no window the pointer.
+        if (dropped) offer_destroy(offer);
+    }
     zwlr_layer_surface_v1_destroy(strip.layer);
     wl_surface_destroy(strip.surface);
     if (strip.buffer) wl_buffer_destroy(strip.buffer);
