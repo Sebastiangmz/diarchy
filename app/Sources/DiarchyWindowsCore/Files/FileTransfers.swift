@@ -4,6 +4,8 @@ import Foundation
 /// `FileLimits.keepFor`, section 8.
 public final class FileTransfers: FileTransferMaker {
     private static let sweepEvery: Duration = .seconds(3600)
+    /// Where what was thrown away is deleted, one tree after the other.
+    static let trash = DispatchQueue(label: "dev.sebastiangmz.diarchy.windows.files.trash", qos: .utility)
 
     private let cache: URL
     private let drop: URL
@@ -54,10 +56,18 @@ public final class FileTransfers: FileTransferMaker {
             let folder = cache.appendingPathComponent(name)
             let changed = (try? files.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
             let abandoned = atStart && name.hasPrefix(".") && !name.hasPrefix(ownPrefix)
-            if abandoned || changed.map({ $0 < oldest }) == true {
-                try? files.removeItem(at: folder)
-            }
+            if abandoned || changed.map({ $0 < oldest }) == true { throwAway(folder) }
         }
+    }
+
+    /// Gets `folder` out of the way at once and deletes it later: thousands of files take long, and the caller may be
+    /// the main thread in the middle of a drag. Under a hidden name of this run, so that what a crash leaves goes with
+    /// the next start.
+    static func throwAway(_ folder: URL) {
+        let hidden = folder.deletingLastPathComponent()
+            .appendingPathComponent(ownPrefix + UUID().uuidString, isDirectory: true)
+        let doomed = rename(folder.path, hidden.path) == 0 ? hidden : folder
+        trash.async { try? FileManager.default.removeItem(at: doomed) }
     }
 
     static func freeSpace(at folder: URL) -> Int64 {

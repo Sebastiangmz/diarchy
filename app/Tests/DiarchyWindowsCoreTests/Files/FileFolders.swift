@@ -18,6 +18,11 @@ enum Scratch {
     }
 }
 
+extension FileTransfers {
+    /// Returns when everything that was thrown away so far is deleted.
+    static func emptyTrash() { trash.sync {} }
+}
+
 extension URL {
     /// Writes `content`, with the mode and the time when given.
     @discardableResult

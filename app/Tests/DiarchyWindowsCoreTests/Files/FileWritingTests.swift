@@ -152,6 +152,7 @@ struct FileWritingTests {
         let waiting = Wait(arriving, item: 0)
         #expect(throws: FileProblem.self) { try arriving.receive(message) }
         #expect(try await waiting.end() == false)
+        FileTransfers.emptyTrash()
         #expect(cache.names.count == 1 && cache.appendingPathComponent(cache.names[0]).names.isEmpty)
         // What still comes is thrown away.
         try arriving.receive(.data(entry: 1, offset: 0, Data("abc".utf8)))
@@ -192,6 +193,56 @@ struct FileWritingTests {
         #expect(arriving.progress == FileProgress(done: UInt64(size), total: UInt64(size)))
     }
 
+    /// The Host counts a transfer as done only with a confirmation that comes after it has sent everything.
+    @Test func theLastConfirmationComesOnceAlsoWhenItSaysNothingNew() throws {
+        // Empty things only, and a file that ends before the list is complete.
+        let empty = try receive([entry(1, "empty")])
+        try empty.receive(.fileEnd(entry: 1, complete: true))
+        #expect(sent.messages.isEmpty)
+        try empty.receive(.listed(entries: 1, bytes: 0, leftOut: 0))
+        #expect(sent.messages == [.arrived(bytes: 0)])
+
+        // A size that a confirmation on the way has already named.
+        let whole = try receive([folder(1, "f")])
+        try whole.receive(.entries([entry(2, "a", in: 1, size: 256 << 10)]))
+        try whole.receive(.listed(entries: 2, bytes: 256 << 10, leftOut: 0))
+        for piece: UInt64 in 0..<4 {
+            try whole.receive(.data(entry: 2, offset: piece * 65536, Data(count: 64 << 10)))
+        }
+        try whole.receive(.fileEnd(entry: 2, complete: true))
+        let confirmed = FileMessage.arrived(bytes: 256 << 10)
+        #expect(sent.messages == [.arrived(bytes: 0), confirmed, confirmed])
+
+        // A folder with nothing in it is complete with the list.
+        let bare = try receive([folder(1, "bare")])
+        try bare.receive(.listed(entries: 1, bytes: 0, leftOut: 0))
+        #expect(sent.messages == [.arrived(bytes: 0), confirmed, confirmed, .arrived(bytes: 0)])
+    }
+
+    /// Deleting thousands of files takes long, and the caller may be the main thread in the middle of a drag.
+    @Test func whatIsThrownAwayIsGoneAtOnceAndDeletedLater() throws {
+        let discarded = try receive([folder(1, "tree")])
+        try discarded.receive(.entries([entry(2, "inside", in: 1)]))
+        try discarded.receive(.fileEnd(entry: 2, complete: true))
+        try discarded.receive(.listed(entries: 2, bytes: 0, leftOut: 0))
+        let failed = try receive([entry(1, "half", size: 2)])
+        try failed.receive(.data(entry: 1, offset: 0, Data("a".utf8)))
+
+        let gate = DispatchSemaphore(value: 0)
+        FileTransfers.trash.async { gate.wait() }
+        defer { gate.signal() }
+        discarded.discard()
+        failed.fail(FileProblem("The connection ended."))
+        #expect(!discarded.addresses[0].exists)
+        let waiting = cache.names.filter { $0.hasPrefix(".") }.map { cache.appendingPathComponent($0).names }
+        #expect(waiting.sorted { $0.count < $1.count }.map(\.count) == [1, 1])
+        #expect(Set(waiting.flatMap { $0 }) == ["tree", "1"])
+
+        gate.signal()
+        FileTransfers.emptyTrash()
+        #expect(cache.names == [failed.addresses[0].deletingLastPathComponent().lastPathComponent])
+    }
+
     @Test func aFailureKeepsWhatIsCompleteAndTellsWhoWaits() async throws {
         let arriving = try receive([entry(1, "whole", size: 1), entry(2, "half", size: 2)])
         try arriving.receive(.data(entry: 1, offset: 0, Data("a".utf8)))
@@ -202,6 +253,7 @@ struct FileWritingTests {
         #expect(try await waiting.end() == false)
         #expect(try await Wait(arriving, item: 0).end())
         #expect(arriving.addresses[0].content == Data("a".utf8) && !arriving.addresses[1].exists)
+        FileTransfers.emptyTrash()
         #expect(cache.names.count == 1 && !cache.names[0].hasPrefix("."))
     }
 
@@ -212,6 +264,7 @@ struct FileWritingTests {
         arriving.discard()
         #expect(try await waiting.end() == false)
         #expect(try await Wait(arriving, item: 0).end() == false)
+        FileTransfers.emptyTrash()
         #expect(!arriving.isComplete(item: 0) && cache.names.isEmpty)
     }
 
@@ -267,6 +320,7 @@ struct FileWritingTests {
         try cache.folder(".12345-earlier")
         // An hourly round leaves what is half done alone.
         FileTransfers.sweep(cache, atStart: false)
+        FileTransfers.emptyTrash()
         #expect(kept.addresses[0].exists && !old.addresses[0].exists)
         #expect(cache.names.filter { $0.hasPrefix(".") }.count == 2)
         // A new start has nobody who would finish what an earlier run left.

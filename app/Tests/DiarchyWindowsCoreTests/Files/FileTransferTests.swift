@@ -138,6 +138,7 @@ struct FileTransferTests {
         try await arriving.complete(item: 0)
         await #expect(throws: FileProblem.self) { try await arriving.complete(item: 1) }
         #expect(arriving.addresses[0].content?.count == 100_000 && !arriving.addresses[1].exists)
+        FileTransfers.emptyTrash()
         #expect(arriving.addresses[0].deletingLastPathComponent().names == ["first"])
         #expect(!arriving.addresses[0].deletingLastPathComponent().deletingLastPathComponent().names
             .contains { $0.hasPrefix(".") })

@@ -158,9 +158,10 @@ final class FileWriting: FileArriving {
                 end(&state, error)
                 return .failure(error)
             }
-            let done = state.items.allSatisfy(\.complete)
-            guard state.written - state.confirmed >= FileLimits.confirmEvery || done && state.written > state.confirmed
-            else { return .success(nil) }
+            // The Host is done only with an `A` that comes after it has sent everything, so the last one goes even when
+            // it says nothing new. Nothing is accepted after the message that completes the transfer.
+            let complete = state.listed && state.items.allSatisfy(\.complete)
+            guard complete || state.written - state.confirmed >= FileLimits.confirmEvery else { return .success(nil) }
             state.confirmed = state.written
             return .success(state.written)
         }
@@ -179,7 +180,7 @@ final class FileWriting: FileArriving {
         state.withLock { state in
             state.discarded = true
             end(&state, state.problem ?? FileProblem("The files were thrown away."))
-            try? FileManager.default.removeItem(at: kept)
+            FileTransfers.throwAway(kept)
         }
     }
 
@@ -305,7 +306,7 @@ final class FileWriting: FileArriving {
     private func end(_ state: inout State, _ problem: FileProblem) {
         state.problem = problem
         Self.closeAll(&state)
-        try? FileManager.default.removeItem(at: hidden)
+        FileTransfers.throwAway(hidden)
         for item in state.items.indices {
             state.items[item].waiters.forEach { $0.resume(throwing: problem) }
             state.items[item].waiters = []
