@@ -29,7 +29,7 @@ final class ArrivalDrag: NSObject, NSDraggingSource {
     /// The session never began.
     var onFailed: () -> Void = {}
     /// A program asked for a file through its promise.
-    var onAsked: () -> Void = {}
+    var onAsked: @MainActor @Sendable () -> Void = {}
 
     private let items: [Item]
     private let pointer: EdgePointer
@@ -126,7 +126,8 @@ final class ArrivalDrag: NSObject, NSDraggingSource {
             pasteboard.setString(String(stream), forType: .diarchyDrag)
             return pasteboard
         }
-        let delegate = PromiseWriter(name: item.name, url: item.url, arrives: arrives) { [weak self] in self?.onAsked() }
+        // Not through `self`, which can be gone by then: Finder asks in the last milliseconds of the drag.
+        let delegate = PromiseWriter(name: item.name, url: item.url, arrives: arrives, asked: onAsked)
         let promise = ArrivalPromise(fileType: type(of: item).identifier, delegate: delegate)
         promise.userInfo = delegate
         promise.address = item.url
