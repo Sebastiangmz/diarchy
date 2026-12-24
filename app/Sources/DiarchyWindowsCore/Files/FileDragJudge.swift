@@ -86,8 +86,8 @@ public struct FileDragJudge: Sendable, Hashable {
             expired(timer, &actions)
         case .message(let message, let stream):
             heard(message, stream, &actions)
-        case .dragEnded(let stream, let taken, let askedForFiles):
-            dragEnded(stream, taken: taken, askedForFiles: askedForFiles, &actions)
+        case .dragEnded(let stream, let taken, let askedForFiles, let justBegun):
+            dragEnded(stream, taken: taken, askedForFiles: askedForFiles, justBegun: justBegun, &actions)
         case .arrivalComplete(let stream):
             if carry?.stream == stream { carry?.whole = true }
         }
@@ -275,7 +275,7 @@ public struct FileDragJudge: Sendable, Hashable {
     }
 
     private mutating func dragEnded(
-        _ stream: UInt32, taken: Bool, askedForFiles: Bool, _ actions: inout [FileDragAction]
+        _ stream: UInt32, taken: Bool, askedForFiles: Bool, justBegun: Bool, _ actions: inout [FileDragAction]
     ) {
         if drag?.own == stream { dragOver(&actions) }
         if let ended = dragged.removeValue(forKey: stream) {
@@ -284,9 +284,9 @@ public struct FileDragJudge: Sendable, Hashable {
             } else if taken {
                 // A program took it without the addresses of what had not arrived.
                 actions += [.moveToDrop(stream: stream), .tellResult(stream: stream, .inDrop), .keep(stream: stream)]
-            } else if ended.released, !ended.whole {
-                // A program that reads only addresses got none for a file still arriving and refused the drop, which
-                // cannot be told apart from nobody taking it.
+            } else if ended.released, !ended.whole || justBegun {
+                // Let go at the edge. Or a program that reads only addresses got none for a file still arriving and
+                // refused the drop, which cannot be told apart from nobody taking it.
                 actions += [.moveToDrop(stream: stream), .tellResult(stream: stream, .inDrop)]
             } else {
                 actions += [.tellResult(stream: stream, .cancelled), .discard(stream: stream)]

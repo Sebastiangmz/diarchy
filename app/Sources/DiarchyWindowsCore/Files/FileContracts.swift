@@ -192,8 +192,9 @@ public enum FileDragEvent: Equatable, Sendable {
     case pointerOnMac
     case timer(FileDragTimer)
     case message(FileDragMessage, stream: UInt32)
-    /// The drag that `startDrag` began is over. `taken`: a program took it; `askedForFiles`: through the promise.
-    case dragEnded(stream: UInt32, taken: Bool, askedForFiles: Bool)
+    /// The drag that `startDrag` began is over. `taken`: a program took it; `askedForFiles`: through the promise;
+    /// `justBegun`: less than 1 s after it began.
+    case dragEnded(stream: UInt32, taken: Bool, askedForFiles: Bool, justBegun: Bool = false)
     case arrivalComplete(stream: UInt32)
 }
 

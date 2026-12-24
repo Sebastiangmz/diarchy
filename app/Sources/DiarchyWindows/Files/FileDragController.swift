@@ -47,6 +47,8 @@ final class FileDragController {
 
     /// How long a program that takes a promise may need to ask for it after the drop.
     private static let promiseWait: Duration = .seconds(1)
+    /// A drag that nobody took and that ended so soon after it began was let go at the edge.
+    private static let atEdge: Duration = .seconds(1)
     /// Movements towards the Mac while the pointer is expected back.
     private static let pushEvery: TimeInterval = 0.01
     /// How far a drag of Diarchy's own gets from the edge before the edge takes it again: it begins on the edge.
@@ -79,6 +81,7 @@ final class FileDragController {
     /// What the last drop on the edge gave.
     @ObservationIgnored private var drop: EdgePanel.Drop?
     @ObservationIgnored private var arrivalDrag: ArrivalDrag?
+    @ObservationIgnored private var arrivalDragBegan = ContinuousClock.now
     @ObservationIgnored private var ending: Ending?
     /// Transfers whose promise a program asked for.
     @ObservationIgnored private var asked: Set<UInt32> = []
@@ -142,9 +145,9 @@ final class FileDragController {
     func readPermissions() {
         guard enabled else { return }
         let may = Self.mayControl()
-        if listener == nil { listen() }
-        guard may != canControl else { return }
+        guard may != canControl || may && listener == nil else { return }
         canControl = may
+        listen()
         conditionsChanged()
     }
 
@@ -178,7 +181,12 @@ final class FileDragController {
         return "\(cure). \(reason[..<cured.lowerBound])"
     }
 
+    /// Only with the permission: macOS answers a program that listens without it with a lasting refusal, which then
+    /// also counts after the user has granted the permission.
     private func listen() {
+        listener?.stop()
+        listener = nil
+        guard canControl else { return }
         listener = HandListener(
             onDown: { [weak self] onHost in self?.feed(.handDown(onHost: onHost)) },
             onUp: { [weak self] in self?.handUp() },
@@ -365,6 +373,7 @@ final class FileDragController {
         drag.onBegan = { [weak self] in
             guard let self else { return }
             endNow()
+            arrivalDragBegan = .now
             edgeArmed = false
             if lacksAddresses(stream) == false { feed(.arrivalComplete(stream: stream)) }
             feed(.macDrag(began: true, own: stream))
@@ -425,7 +434,8 @@ final class FileDragController {
         let askedForFiles = asked.remove(stream) != nil
         // Nobody read an address.
         if !taken { arrivals[stream]?.addressed = [] }
-        feed(.dragEnded(stream: stream, taken: taken, askedForFiles: askedForFiles))
+        let justBegun = ContinuousClock.now - arrivalDragBegan < Self.atEdge
+        feed(.dragEnded(stream: stream, taken: taken, askedForFiles: askedForFiles, justBegun: justBegun))
         if outgoing[stream]?.returned == true { outgoing[stream] = nil }
     }
 

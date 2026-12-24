@@ -144,7 +144,7 @@ listeners cost nothing at rest.
    button on the Host, and its release is `B` 0. Otherwise the panel waits for the real release and sends `O` with mode 1.
 3. The Host starts its drag: `text/uri-list` with addresses in the mount (section 7.2), copy only, and the picture.
 4. The hand lets go. The program under the pointer takes the files: `R` 0. Nothing there takes files: `R` 1, and nothing is kept.
-5. `B` 0 came before the drag began, or within 150 ms after it and nothing took the files: the user let go at the edge. They go to
+5. `B` 0 came before the drag began, or within 1 s after it and nothing took the files: the user let go at the edge. They go to
    `~/Drop/from-mac`: `R` 2.
 6. The drag is still alive 400 ms after `B` 0: it is ended as cancelled, so that nothing sticks to the pointer.
 7. The pointer still moves on the Mac 500 ms after the crossing: Lan Mouse did not take it. The Mac sends `X`, and the files again
@@ -165,7 +165,8 @@ listeners cost nothing at rest.
    - Another program took the address, and the item was complete: done.
    - Nobody took it, and an item was not complete when the drag began: a program that reads addresses could not take it (section 3). So
      everything goes to `~/Drop/from-host` when it is complete, `R` 2, and a notice says so.
-   - Nobody took it and all was complete, or Escape ended the drag: `R` 1, and nothing is kept.
+   - Nobody took it and the drag had begun less than 1 s before: the user let go at the edge. They go to `~/Drop/from-host`, `R` 2.
+   - Nobody took it later than that and all was complete, or Escape ended the drag: `R` 1, and nothing is kept.
 7. The real button came up before the drag began: mode 1.
 
 ### 6.4 Back again

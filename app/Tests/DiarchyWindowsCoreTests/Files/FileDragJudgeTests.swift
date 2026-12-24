@@ -225,6 +225,20 @@ struct HostToMacTests {
             ])
     }
 
+    /// A hand that wants the files left at the edge lets go when they have crossed already. Escape still throws them away.
+    @Test(arguments: [(released: true, whole: true), (released: true, whole: false), (released: false, whole: true)])
+    func filesLetGoJustAfterTheyCrossedGoToDrop(released: Bool, whole: Bool) {
+        var story = Story()
+        story.dragFromHost(whole: whole)
+        if released { _ = story.says(.handUp) }
+        let end: [FileDragAction] =
+            released
+            ? [.moveToDrop(stream: 2), .tellResult(stream: 2, .inDrop)]
+            : [.tellResult(stream: 2, .cancelled), .discard(stream: 2)]
+        #expect(
+            story.says(.dragEnded(stream: 2, taken: false, askedForFiles: false, justBegun: true)) == [.hideEdge] + end)
+    }
+
     /// Before the pointer is back, and while the Mac's drag is being started.
     @Test(arguments: [0, 1, 2])
     func lettingGoBeforeTheDragBeganPutsTheFilesIntoDrop(step: Int) {
@@ -414,7 +428,7 @@ private struct World: Hashable {
         switch event {
         case .macDrag(let began, let own): (macDrag, macDragOwn) = (began, own)
         case .droppedAtEdge: macDrag = false
-        case .dragEnded(let stream, _, _): if stream == macDragOwn { macDrag = false }
+        case .dragEnded(let stream, _, _, _): if stream == macDragOwn { macDrag = false }
         case .timer(let timer): timers.remove(timer)
         case .message(.stop, let stream): open.remove(stream)
         default: break
@@ -490,6 +504,7 @@ struct FileDragJudgeStateTests {
             for (taken, asked) in [(false, false), (true, false), (true, true)] {
                 events.append(.dragEnded(stream: stream, taken: taken, askedForFiles: asked))
             }
+            events.append(.dragEnded(stream: stream, taken: false, askedForFiles: false, justBegun: true))
         }
         return events
     }()

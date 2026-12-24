@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 enum {
-    AT_EDGE_MS = 150,      // let go so soon after a drag began, it was let go at the edge
+    AT_EDGE_MS = 1000,     // let go so soon after a drag began and taken by nothing, it was let go at the edge
     STUCK_MS = 400,        // after the release a drag that still hangs is ended
     RELEASE_LEAD_MS = 200, // how much earlier than its `B` 0 a release can reach the compositor
     FINISH_MS = 10000,     // for a program that has the list to say that it is done

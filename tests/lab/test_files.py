@@ -470,6 +470,7 @@ class FilesTest(unittest.TestCase):
         mac = self.mac()
         self.carry(mac, 1, Files({"a": b"abc"}))
         self.move(*EMPTY)
+        time.sleep(1)  # sooner, it counts as let go at the edge
         self.release()
         mac.hand(False)
         self.assertEqual(mac.result(1)[0], CANCELLED)
@@ -494,15 +495,15 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(taker.events("got"), [])
 
     def test_let_go_just_after_the_offer_goes_to_drop(self) -> None:
-        for release_arrives in (True, False):
-            with self.subTest(release_arrives=release_arrives):
+        for release_arrives, held in ((True, 0.02), (False, 0.02), (True, 0.6)):
+            with self.subTest(release_arrives=release_arrives, held=held):
                 mac = self.mac()
                 self.devices.move(*AT_EDGE)
                 self.at = AT_EDGE
                 mac.hand(True)
-                name = f"late-{release_arrives}"
+                name = f"late-{release_arrives}-{held}"
                 mac.give(1, Files({name: b"abc"}))
-                time.sleep(0.02)
+                time.sleep(held)
                 if release_arrives:
                     self.devices.button(BUTTON, False)
                 mac.hand(False)
@@ -515,7 +516,7 @@ class FilesTest(unittest.TestCase):
         mac, taker = self.mac(), self.window("taker", TAKER)
         self.carry(mac, 1, Files({"a": b"abc"}))
         self.move(*EMPTY)
-        time.sleep(0.5)
+        time.sleep(1)
         self.assertEqual(mac.received("R"), [])
         sent = time.monotonic()
         mac.hand(False)
