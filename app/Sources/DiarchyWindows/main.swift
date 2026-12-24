@@ -33,14 +33,16 @@ let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let helper: Helper
 if let words = ProcessInfo.processInfo.environment["DIARCHY_WINDOWS_HOST"]?.split(separator: " ").map(String.init) {
-    // Tests: the words before `control` and `media` that reach an isolated session on the Host.
-    helper = Helper(commands: HostCommands(control: words + ["control"], media: words + ["media"]))
+    // Tests: the words before `control`, `media` and `files` that reach an isolated session on the Host.
+    helper = Helper(commands: HostCommands(control: words + ["control"], media: words + ["media"]), files: words + ["files"])
 } else {
     let ssh = Paths.live().localBin("diarchy-ssh"), agent = "~/.local/bin/diarchy-windows"
     // Each channel has a connection of its own. Diarchy resets the shared one after a wake and when the network changes,
-    // which would send every window home, and a large file on it would hold the pictures back.
-    let own = [ssh, "--own", "--", agent]
-    helper = Helper(commands: HostCommands(control: own + ["control"], media: own + ["media"]))
+    // which would send every window home, and a large file on it would hold the pictures and the clipboard back.
+    let own = [ssh, "--own", "--"]
+    helper = Helper(
+        commands: HostCommands(control: own + [agent, "control"], media: own + [agent, "media"]),
+        files: own + ["~/.local/bin/diarchy-files", "channel"])
 }
 let delegate = HelperDelegate(helper: helper)
 application.delegate = delegate
