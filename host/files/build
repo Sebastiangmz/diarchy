@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# build OUTPUT [VERSION]: compile diarchy-files, the Host's side of dragging files. Needs a C compiler, pkg-config, wayland
+# and fuse3. Leaves nothing but OUTPUT behind.
+set -euo pipefail
+
+[[ $# -ge 1 && $# -le 2 ]] || { printf 'usage: build OUTPUT [VERSION]\n' >&2; exit 64; }
+output=$1 version=${2:-development}
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+libraries=(wayland-client fuse3)
+pkg-config --exists --print-errors "${libraries[@]}"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/diarchy-files.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+generated=()
+for protocol in "$source_dir"/protocols/*.xml; do
+  name=$(basename -- "$protocol" .xml)
+  wayland-scanner client-header "$protocol" "$work/$name.h"
+  wayland-scanner private-code "$protocol" "$work/$name.c"
+  generated+=("$work/$name.c")
+done
+read -ra flags <<<"$(pkg-config --cflags --libs "${libraries[@]}")"
+"${CC:-cc}" -std=gnu17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror -DFILES_VERSION="\"$version\"" -I"$work" -I"$source_dir" \
+  -o "$work/files" "$source_dir"/*.c "${generated[@]}" "${flags[@]}" -lpthread
+mv -- "$work/files" "$output"
