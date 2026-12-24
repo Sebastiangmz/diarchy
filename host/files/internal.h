@@ -9,6 +9,10 @@
 // Whether these bytes can name a file here and on the Mac: UTF-8, at most 255 of them, no `/`, not `.` or `..`.
 bool name_is_valid(const char *name, size_t length);
 
+// `lstat` for the main thread, which must not wait for anything in the mount: what is below the mount is asked of the tree,
+// because a system call there can wait in the kernel behind another program's. Nonzero when there is nothing to be had now.
+int store_lstat(const char *path, struct stat *status);
+
 // store.c for mount.c, any thread. A call that has to wait ends with -EINTR once `interrupted` says so, and with -EIO
 // when what it waits for will not come.
 struct open_file;

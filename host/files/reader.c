@@ -235,7 +235,7 @@ static bool add_item(struct sending *sending, const char *uri, size_t size) {
     for (size_t end = strlen(path); end > 1 && path[end - 1] == '/';) path[--end] = 0;
     const char *name = strrchr(path, '/') + 1;
     struct stat status;
-    if (!name_is_valid(name, strlen(name)) || lstat(path, &status) ||
+    if (!name_is_valid(name, strlen(name)) || store_lstat(path, &status) ||
         !(S_ISREG(status.st_mode) || S_ISDIR(status.st_mode))) {
         free(path);
         return false;
