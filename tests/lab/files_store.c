@@ -1,5 +1,6 @@
-// Drives names.c, store.c, mount.c and reader.c of host/files without Wayland, for test_files_store.py. Frames of the files channel go in on stdin and
-// out on stdout; a frame of type `?` is a command (its name, a zero byte, its arguments) and one of type `=` answers it.
+// Drives names.c, store.c, mount.c and reader.c of host/files without Wayland, for test_files_store.py. Frames of the files
+// channel go in on stdin and out on stdout; a frame of type `?` is a command (its name, a zero byte, its arguments) and
+// one of type `=` answers it.
 #include "internal.h"
 
 #include <errno.h>

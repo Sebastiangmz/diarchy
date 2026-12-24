@@ -1,7 +1,6 @@
 // Entry records, `file://` addresses and names that are free.
 #include "internal.h"
 
-#include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>

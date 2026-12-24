@@ -50,8 +50,9 @@ class Harness:
         # libfuse keeps names in memory that it maps itself, where the leak sanitizer does not look.
         ignored = binary.with_name("leaks-ignored")
         ignored.write_text("leak:libfuse3.so\n")
+        options = f"suppressions={ignored}:print_suppressions=0"
         self.process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        env={**os.environ, "HOME": str(home), "LSAN_OPTIONS": f"suppressions={ignored}:print_suppressions=0"})
+                                        env={**os.environ, "HOME": str(home), "LSAN_OPTIONS": options})
         self.replies = collections.defaultdict(queue.Queue)  # of each stream
         self.frames = queue.Queue()  # what `wire_send` got
         self.sending = threading.Lock()
@@ -441,7 +442,7 @@ class MountTest(HarnessTest):
         for i in (0, 7, 9999, count - 1):
             self.assertEqual((self.home / "copy" / f"file {i:05d}.txt").read_bytes(), pattern(100, i))
         transfer.expect(transfer.ask("discard"))
-        print(f"\n  20 000 files (sanitized): listed {listed - started:.2f} s, data {arrived - listed:.2f} s, "
+        print(f"\n  20 000 files: listed {listed - started:.2f} s, data {arrived - listed:.2f} s, "
               f"cp done {copied - listed:.2f} s, discard {time.monotonic() - copied:.2f} s", file=sys.stderr)
 
     def test_items_with_the_same_name_arrive_side_by_side(self) -> None:
