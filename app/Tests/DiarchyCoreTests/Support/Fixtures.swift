@@ -23,7 +23,7 @@ enum Fixtures {
         #"{"schema":1,"ok":true,"command":"probe","agent_version":"1.0.0","#
         + #""platform":{"supported":false,"adapter":"unsupported","os_id":"ubuntu","flavor":null,"compositor":null,"machine":"aarch64","reasons":["host is not x86_64","no live Hyprland instance"]},"#
         + #""session":{"graphical_session_active":false},"#
-        + #""components":{"lan_mouse":{"installed":false,"version":null,"service_active":false,"listening_udp":false},"clipboard":{"installed":false},"file_portal":{"installed":false,"service_active":false},"sunshine":{"installed":false,"service_active":false}},"#
+        + #""components":{"lan_mouse":{"installed":false,"version":null,"service_active":false,"listening_udp":false},"clipboard":{"installed":false},"files":{"installed":false,"service_active":false,"available":false,"reasons":["The file service is not installed."]},"sunshine":{"installed":false,"service_active":false}},"#
         + #""kvm":{"host_fingerprint":null,"authorized_fingerprints":[],"port":4242},"required_actions":[]}"#
 
     static let installPackages =
@@ -47,7 +47,7 @@ enum Fixtures {
         #"{"schema":1,"ok":true,"command":"probe","agent_version":"1.0.0","#
             + #""platform":{"supported":true,"adapter":"hyprland-arch","os_id":"arch","flavor":"omarchy","compositor":"hyprland","machine":"x86_64","reasons":[]},"#
             + #""session":{"graphical_session_active":true},"#
-            + #""components":{"lan_mouse":{"installed":true,"version":"0.11.0","service_active":true,"listening_udp":true},"clipboard":{"installed":true},"file_portal":{"installed":true,"service_active":true},"sunshine":{"installed":false,"service_active":false}},"#
+            + #""components":{"lan_mouse":{"installed":true,"version":"0.11.0","service_active":true,"listening_udp":true},"clipboard":{"installed":true},"files":{"installed":true,"service_active":true,"available":true,"reasons":[]},"sunshine":{"installed":false,"service_active":false}},"#
             + #""kvm":{"host_fingerprint":"\#(fingerprintAA)","authorized_fingerprints":["\#(fingerprintBB)"],"port":4242},"#
             + #""required_actions":[\#(actions.joined(separator: ","))]}"#
     }

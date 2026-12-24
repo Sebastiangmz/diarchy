@@ -37,10 +37,11 @@ struct MenuContent: View {
             Divider()
 
             LinkRow()
+            TransferRows()
 
             Divider()
 
-            if let windows = model.windows {
+            if model.windowsEnabled, let windows = model.windows {
                 WindowsRow(snapshot: windows)
 
                 Divider()

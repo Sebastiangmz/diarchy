@@ -81,6 +81,8 @@ public struct RequiredAction: Equatable, Sendable, Decodable {
 
     /// Only passing windows needs it.
     public var isForWindows: Bool { id.hasPrefix("windows-") }
+    /// Only dragging files needs it.
+    public var isForFiles: Bool { id.hasPrefix("files-") }
 }
 
 public struct ProbeResult: Equatable, Sendable, Decodable {
@@ -110,9 +112,13 @@ public struct ProbeResult: Equatable, Sendable, Decodable {
             public var installed: Bool
         }
 
-        public struct Portal: Equatable, Sendable, Decodable {
+        /// The host's file service, which drags need.
+        public struct Files: Equatable, Sendable, Decodable {
             public var installed: Bool
             public var serviceActive: Bool
+            public var available: Bool
+            /// Why it is not available, for the user.
+            public var reasons: [String]
         }
 
         public struct Sunshine: Equatable, Sendable, Decodable {
@@ -122,7 +128,7 @@ public struct ProbeResult: Equatable, Sendable, Decodable {
 
         public var lanMouse: LanMouse
         public var clipboard: Simple
-        public var filePortal: Portal
+        public var files: Files
         public var sunshine: Sunshine
     }
 
@@ -140,6 +146,9 @@ public struct ProbeResult: Equatable, Sendable, Decodable {
     public var requiredActions: [RequiredAction]
     /// The envelope line exactly as the agent printed it (without the line terminator).
     public var rawJSON: String = ""
+
+    /// What Streaming shows and asks for: the actions of window passing and of dragging files are not its own.
+    public var streamingActions: [RequiredAction] { requiredActions.filter { !$0.isForWindows && !$0.isForFiles } }
 
     private enum CodingKeys: String, CodingKey {
         case agentVersion, platform, session, components, kvm, requiredActions
