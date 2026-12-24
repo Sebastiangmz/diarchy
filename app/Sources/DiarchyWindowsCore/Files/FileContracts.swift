@@ -144,6 +144,7 @@ public protocol FileArriving: AnyObject, Sendable {
     var leftOut: UInt32 { get }
     /// Where each item is once it is complete; nothing is there before. In the order of `items`.
     var addresses: [URL] { get }
+    /// `item` is an index into `items`, here and below.
     func isComplete(item: Int) -> Bool
     /// Returns when the item is complete. Throws a `FileProblem` when the transfer fails or is thrown away.
     func complete(item: Int) async throws
@@ -162,7 +163,8 @@ public protocol FileArriving: AnyObject, Sendable {
 
 /// Makes the two above; `FileTransfers.swift` has the real one, tests have their own.
 public protocol FileTransferMaker: Sendable {
-    /// Sends `offer` at once and goes on in the background. Throws when nothing of it can be sent.
+    /// Sends `offer` at once and goes on in the background. Throws when nothing of it can be sent. A transfer that cannot go
+    /// on later (too many entries) ends itself with a `stop` through `send`, whose reason is for the user.
     func send(
         _ urls: [URL], mode: FileOfferMode, on stream: UInt32, through send: @escaping @Sendable (FileMessage, UInt32) -> Void
     ) throws(FileProblem) -> any FileSending

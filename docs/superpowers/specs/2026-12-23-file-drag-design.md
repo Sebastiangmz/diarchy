@@ -110,7 +110,8 @@ Rules:
 - **Order.** `D` and `F` wait behind all other messages, and keep their order among themselves: an `F` that overtook its data would
   call half a file complete. So an entry is always listed before its data comes. An `X` throws away what of its transfer still waits.
 - **Window.** A source has at most 2 MiB on the way that `A` did not confirm. So a message that matters to the hand never waits
-  behind more than that. The sink confirms at least every 256 KiB.
+  behind more than that. The sink confirms at least every 256 KiB, and once more when everything is there, also when that was 0 bytes:
+  this last `A` is how the source knows that it is done.
 - Data flows from the start of the drag, not from the drop, so a small file is there before the user lets go.
 - Each end sends a `P` every 3 s. An end that heard nothing for 12 s closes the channel. Every transfer that is not complete fails then;
   what is complete stays usable.
