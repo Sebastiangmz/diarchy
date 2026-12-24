@@ -13,8 +13,8 @@ import Observation
 /// The clipboard and files link is independent of the mode: its commands take no part in `working`, so they never
 /// hold a mode change back, and its failures stay in its own row, never in `lastError`.
 ///
-/// The windows helper runs whenever the configuration and checklist allow it; it is told so after each change of
-/// them or of the mode.
+/// The windows helper, which also carries the files, runs whenever the configuration and checklist allow it; it is
+/// told so after each change of them or of the mode.
 @MainActor @Observable
 final class AppModel {
     // MARK: State
@@ -58,7 +58,7 @@ final class AppModel {
     var compatibilityMessage: String?
     /// The last answer of `diarchy-link`; `nil` before the first one.
     private(set) var link: LinkSnapshot?
-    /// The windows helper as it last said; `nil` while it is not wanted.
+    /// The windows helper, which also carries the files, as it last said; `nil` while it is not wanted.
     private(set) var windows: WindowsHelperSnapshot?
     /// Keeps the order of what the windows helper is asked to be.
     private let wantedWindows: AsyncStream<WindowsHelperSettings?>.Continuation
@@ -104,10 +104,11 @@ final class AppModel {
         let (helperChanges, helperChanged) = AsyncStream.makeStream(of: WindowsHelperSnapshot?.self)
         let (helperSettings, wantedWindows) = AsyncStream.makeStream(of: WindowsHelperSettings?.self)
         self.wantedWindows = wantedWindows
+        let (notices, noticed) = AsyncStream.makeStream(of: WindowsHelperNotice.Text.self)
         let helperExecutable = WindowsHelperProcess.executable(in: Bundle.main.bundleURL)
         let windowsHelper = WindowsHelperController(
             launch: { try WindowsHelperProcess.launch(executable: helperExecutable, onLine: $0) },
-            onChange: { helperChanged.yield($0) })
+            onChange: { helperChanged.yield($0) }, onNotice: { noticed.yield($0) })
         let controller = ModeController(
             paths: paths, runner: runner, agent: HostAgentClient(runner: runner, paths: paths),
             onChange: { continuation.yield($0) },
@@ -130,6 +131,11 @@ final class AppModel {
                 guard let self else { return }
                 self.windows = snapshot
             }
+        }
+        // One at a time: a second notice must not ask for the permission again while the first question is open.
+        let notifier = Notifier()
+        Task {
+            for await notice in notices { await notifier.show(notice) }
         }
         let events = SystemEvents()
         systemEvents = events
@@ -195,7 +201,12 @@ final class AppModel {
     /// The link switch; on until the configuration says otherwise.
     var linkEnabled: Bool { loadedConfig?.linkEnabled ?? true }
 
-    var linkPresentation: LinkPresentation { LinkPresentation(enabled: linkEnabled, snapshot: link) }
+    var linkPresentation: LinkPresentation {
+        LinkPresentation(enabled: linkEnabled, snapshot: link, helper: windows)
+    }
+
+    /// The drags that are on their way.
+    var transfers: [TransferPresentation] { windows?.status?.files.transfers.map(TransferPresentation.init) ?? [] }
 
     /// The link is on but the host has not answered yet.
     var linkIsWaiting: Bool { linkEnabled && link?.status?.state == .connecting }
@@ -295,6 +306,15 @@ final class AppModel {
         }
     }
 
+    func stopTransfer(_ id: UInt32) {
+        Task { await backend.windows.send(.stopTransfer(id: id)) }
+    }
+
+    /// What the host's probe asks for before files can be dragged.
+    var filesHostActions: [RequiredAction] {
+        checklist?.probe?.requiredActions.filter(\.isForFiles) ?? []
+    }
+
     // MARK: Windows
 
     var windowsEnabled: Bool { loadedConfig?.windowsEnabled ?? true }
@@ -368,7 +388,7 @@ final class AppModel {
         defer { streamingActionsRunning = false }
         switch await backend.probeStreaming(lanHost: loadedConfig?.lanHost ?? "") {
         case .success(let probe):
-            streamingActions = probe.requiredActions.filter { !$0.isForWindows }
+            streamingActions = probe.streamingActions
             streamingProbed = true
             streamingProbeError = nil
         case .failure(let error):
@@ -607,7 +627,7 @@ final class AppModel {
         case .failure(let error):
             return error.userMessage
         case .success(let probe):
-            streamingActions = probe.requiredActions.filter { !$0.isForWindows }
+            streamingActions = probe.streamingActions
             streamingProbed = true
             return StreamingGate.refusal(for: probe)
         }

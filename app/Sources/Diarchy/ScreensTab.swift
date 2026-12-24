@@ -1,7 +1,7 @@
 import DiarchyCore
 import SwiftUI
 
-/// Screens: which edge of the Mac's screen leads to the host, and the windows of both computers.
+/// Screens: which edge of the Mac's screen leads to the host, and the files and windows that cross it.
 struct ScreensTab: View {
     @Environment(AppModel.self) private var model
 
@@ -36,6 +36,8 @@ struct ScreensTab: View {
                     }
                 }
             }
+
+            FilesSection()
 
             WindowsSection()
 

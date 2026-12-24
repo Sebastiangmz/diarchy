@@ -44,10 +44,11 @@ public struct WindowsHelperSnapshot: Equatable, Sendable {
     }
 }
 
-/// Starts, watches, restarts and ends Diarchy Windows.app, and talks to it over its pipes.
+/// Starts, watches, restarts and ends Diarchy Windows.app (windows and files), and talks to it over its pipes.
 public actor WindowsHelperController {
     private let launch: HelperLauncher
     private let onChange: @Sendable (WindowsHelperSnapshot?) -> Void
+    private let onNotice: @Sendable (WindowsHelperNotice.Text) -> Void
     private let sleep: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> ContinuousClock.Instant
 
@@ -78,11 +79,13 @@ public actor WindowsHelperController {
     public init(
         launch: @escaping HelperLauncher,
         onChange: @escaping @Sendable (WindowsHelperSnapshot?) -> Void = { _ in },
+        onNotice: @escaping @Sendable (WindowsHelperNotice.Text) -> Void = { _ in },
         sleep: @escaping @Sendable (Duration) async throws -> Void = systemSleep,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.launch = launch
         self.onChange = onChange
+        self.onNotice = onNotice
         self.sleep = sleep
         self.now = now
     }
@@ -126,6 +129,9 @@ public actor WindowsHelperController {
     public func suspend(reason: String) async {
         suspendReason = reason
         guard process != nil, status?.state != .suspended else { return }
+        // Without window passing there is nothing to give back, and the helper never says `suspended`. It is told
+        // all the same, for when windows are switched on while the stream runs.
+        guard status?.state != .off else { return send(.suspend(reason: reason)) }
         let done = OneShot()
         suspended = done
         send(.suspend(reason: reason))
@@ -179,11 +185,13 @@ public actor WindowsHelperController {
     }
 
     private func read(_ line: String, from helper: Int) {
-        guard helper == generation,
-            let said = try? JSONDecoder().decode(WindowsHelperStatus.self, from: Data(line.utf8))
+        let data = Data(line.utf8)
+        // Also from a helper that is being ended: what it has to tell the user still happened.
+        if let said = try? JSONDecoder().decode(WindowsHelperNotice.self, from: data) { return onNotice(said.notice) }
+        guard helper == generation, let said = try? JSONDecoder().decode(WindowsHelperStatus.self, from: data)
         else { return }
         status = said
-        if said.state == .suspended { suspended?.fire() }
+        if said.state == .suspended || said.state == .off { suspended?.fire() }
         publish()
     }
 
