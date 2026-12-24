@@ -58,7 +58,7 @@ Limits:
 - On the Mac, only Finder takes a file that is still arriving. Dropped in a browser or a chat before that, it goes to
   `~/Drop/from-host` and a notice says so; drag it from there.
 - Symbolic links are left out. Nothing is moved: the original stays.
-- A transfer that loses the connection fails; drag the files again.
+- A transfer fails as a whole when the connection is lost or when one of its files cannot be read; drag the files again.
 - One drag carries at most 1000 items and 100 000 files and folders, and the computer that gets them keeps 512 MB free.
 
 ## Windows of both computers
