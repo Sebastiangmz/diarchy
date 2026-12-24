@@ -113,7 +113,9 @@ struct sending;
 // Looks at each item of the list, sends `O`, and starts a thread for `E`, `Y`, `D` and `F`. NULL with a reason for the user
 // when nothing in the list can be sent.
 struct sending *sending_new(uint32_t stream, const char *uris, size_t size, bool carry, const char **reason);
-void sending_arrived(struct sending *sending, uint64_t bytes); // an `A`
+// An `A`. True when everything was queued and `bytes` is all the data that was sent for it: what `D` carried, which is less
+// than `Y` announced when a file could not be read. The sending stays, because its list may still be needed.
+bool sending_arrived(struct sending *sending, uint64_t bytes);
 // Its list, to give the originals back to a drag. Valid as long as the sending.
 const char *sending_uris(const struct sending *sending);
 void sending_free(struct sending *sending); // stops it when it still runs

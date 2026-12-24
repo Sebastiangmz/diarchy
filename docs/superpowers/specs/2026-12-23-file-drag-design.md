@@ -112,6 +112,8 @@ Rules:
 - **Window.** A source has at most 2 MiB on the way that `A` did not confirm. So a message that matters to the hand never waits
   behind more than that. The sink confirms at least every 256 KiB, and once more when everything is there, also when that was 0 bytes:
   this last `A` is how the source knows that it is done.
+- **End.** A source keeps a transfer, and knows its originals, until it has the last `A` and an `R` 0 or 2. A small file has arrived
+  long before the hand lets go, and the drag can still come back (`V`). `V`, `R` 1, `R` 3 and `X` end it at once.
 - Data flows from the start of the drag, not from the drop, so a small file is there before the user lets go.
 - Each end sends a `P` every 3 s. An end that heard nothing for 12 s closes the channel. Every transfer that is not complete fails then;
   what is complete stays usable.
