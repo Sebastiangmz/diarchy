@@ -92,18 +92,28 @@ final class ChildPipe: Sendable {
 
     /// Queues `data`; a program that does not read makes the queue wait, never the caller.
     func write(_ data: Data) {
+        writing.async { [self] in put(data) }
+    }
+
+    /// Writes what `next` hands out until it returns nil, for a caller that orders what waits by itself. It is asked
+    /// for the next piece only when the one before is written.
+    func write(next: @escaping @Sendable () -> Data?) {
         writing.async { [self] in
-            let input = state.withLockUnchecked { $0.input }
-            guard input >= 0 else { return }
-            data.withUnsafeBytes { buffer in
-                var offset = 0
-                while offset < buffer.count {
-                    let written = Darwin.write(input, buffer.baseAddress! + offset, buffer.count - offset)
-                    if written > 0 {
-                        offset += written
-                    } else if errno != EINTR {
-                        return  // The program is gone; `ended` reports it.
-                    }
+            while let data = next() { put(data) }
+        }
+    }
+
+    private func put(_ data: Data) {
+        let input = state.withLockUnchecked { $0.input }
+        guard input >= 0 else { return }
+        data.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
+                let written = Darwin.write(input, buffer.baseAddress! + offset, buffer.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if errno != EINTR {
+                    return  // The program is gone; `ended` reports it.
                 }
             }
         }
