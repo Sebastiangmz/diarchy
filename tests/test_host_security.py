@@ -1,13 +1,10 @@
 """Security and privacy guards for the host product files (SEC-03, SEC-21, SEC-28, SEC-35)."""
 from __future__ import annotations
 
-import io
-import json
 import os
 import re
 import runpy
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -81,75 +78,12 @@ class SunshineConfTests(unittest.TestCase):
 
 
 class SystemdHardeningTests(unittest.TestCase):
-    OWNED = ("diarchy-file-portal.service", "diarchy-kvm.service", "diarchy-sunshine.service")
+    OWNED = ("diarchy-kvm.service", "diarchy-sunshine.service")
 
     def test_units_cannot_gain_privileges(self) -> None:
         for name in self.OWNED:
             with self.subTest(unit=name):
                 self.assertRegex((HOST / "systemd" / name).read_text(), r"(?m)^NoNewPrivileges=yes$")
-
-
-def frame(record: dict) -> bytes:
-    payload = json.dumps(record).encode()
-    return struct.pack("!I", len(payload)) + payload
-
-
-def portal_stream(name: str, body: bytes) -> bytes:
-    return (
-        frame({"type": "start", "name": name, "kind": "file"})
-        + frame({"type": "entry", "path": "", "kind": "file", "size": len(body), "mtime_ns": 0})
-        + body
-        + frame({"type": "finish", "entries": 1})
-    )
-
-
-class IngestDiskSafetyTests(unittest.TestCase):
-    """SEC-26: a drop cannot fill the disk, and an abandoned stage directory does not linger."""
-
-    def setUp(self) -> None:
-        self.ingest = runpy.run_path(str(HOST / "diarchy-file-portal-ingest"))
-        self.receive_item = self.ingest["receive_item"]
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "from-mac"
-
-    def set_free(self, free: int) -> None:
-        def portable_rename(root_fd: int, source: str, destination: str) -> None:  # renameat2 is Linux-only
-            os.rename(self.root / source, self.root / destination)
-
-        self.receive_item.__globals__["rename_noreplace"] = portable_rename
-        self.receive_item.__globals__["free_bytes"] = lambda fd: free
-
-    def test_a_file_larger_than_the_free_space_is_refused_and_leaves_nothing(self) -> None:
-        reserve = self.ingest["FREE_SPACE_RESERVE"]
-        self.set_free(reserve + 10)
-        with self.assertRaises(OSError) as raised:
-            self.receive_item(io.BytesIO(portal_stream("big.bin", b"x" * 11)), self.root)
-        self.assertEqual(raised.exception.errno, 28)
-        self.assertEqual(list(self.root.iterdir()), [])
-
-    def test_a_file_that_fits_the_free_space_is_published(self) -> None:
-        reserve = self.ingest["FREE_SPACE_RESERVE"]
-        self.set_free(reserve + 10)
-        self.assertEqual(self.receive_item(io.BytesIO(portal_stream("ok.bin", b"x" * 10)), self.root), ("ok.bin", "ok"))
-        self.assertEqual((self.root / "ok.bin").read_bytes(), b"x" * 10)
-
-    def test_only_abandoned_stage_directories_are_swept_at_start(self) -> None:
-        self.root.mkdir(mode=0o700)
-        old = self.root / ".diarchy-portal-stage-old"
-        fresh = self.root / ".diarchy-portal-stage-fresh"
-        keep = self.root / "report.pdf"
-        for path in (old, fresh):
-            path.mkdir()
-            (path / "partial").write_bytes(b"x")
-        keep.write_bytes(b"keep")
-        long_ago = old.stat().st_mtime - 2 * self.ingest["STALE_STAGE_SECONDS"]
-        os.utime(old, (long_ago, long_ago))
-        self.set_free(1 << 40)
-        self.receive_item(io.BytesIO(portal_stream("new.bin", b"y")), self.root)
-        self.assertFalse(old.exists())
-        self.assertTrue(fresh.exists())
-        self.assertEqual(keep.read_bytes(), b"keep")
 
 
 class ClipboardRemoteTests(unittest.TestCase):

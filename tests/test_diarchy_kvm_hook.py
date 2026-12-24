@@ -134,18 +134,16 @@ class DiarchyKvmTests(unittest.TestCase):
     def test_kvm_leaves_the_link_alone(self) -> None:
         state = self.make_fixture()
         bridge = state.root / "tmp" / f"diarchy-clipboard-bridge-{os.getuid()}"
-        portals = state.root / "tmp" / f"diarchy-file-portal-{os.getuid()}"
         process = subprocess.Popen(["/bin/sleep", "60"])
         self.addCleanup(lambda: (process.kill(), process.wait()))
-        for path in (bridge / "pid", portals / "receiver.pid", portals / "app.pid"):
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(f"{process.pid}\n")
+        bridge.mkdir()
+        (bridge / "pid").write_text(f"{process.pid}\n")
         for command in ("on", "status", "off"):
             result = run_kvm(command, state)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(run_kvm("status", state).stdout, "Diarchy KVM: disabled\n")
         self.assertIsNone(process.poll())
-        self.assertTrue((bridge / "pid").exists() and (portals / "app.pid").exists())
+        self.assertTrue((bridge / "pid").exists())
 
     def test_a_signal_and_a_second_call_wait_for_the_running_action(self) -> None:
         state = self.make_fixture(open_mode="slow")

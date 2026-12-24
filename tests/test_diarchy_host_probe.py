@@ -9,9 +9,9 @@ from pathlib import Path
 from tests.test_diarchy_host_gpu import FakeSysfs
 from tests.test_diarchy_host_support import AgentCase, FP_A, FP_B, VERSION
 
-# The last three are what showing windows needs; `pkg-config` answers for its libraries.
+# The last four are what showing windows and dragging files need; `pkg-config` answers for their libraries.
 PACKAGE_TOOLS = ("wl-copy", "wl-paste", "rsync", "notify-send", "openssl", "jq", "curl", "cc", "wayland-scanner",
-                 "grim", "pkg-config")
+                 "grim", "fusermount3", "pkg-config")
 NOOP = "pass\n"
 EXIT_1 = "import sys\nsys.exit(1)\n"
 HYPRCTL_ONE = 'print(\'[{"instance":"abc","wl_socket":"wayland-1","pid":42,"time":1}]\')\n'
@@ -21,7 +21,7 @@ SS_LISTENING = (
     'print("UNCONN 0 0 0.0.0.0:4242 0.0.0.0:*")\n'
     'print("UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*")\n'
 )
-INSTALL_PACKAGES_COMMAND = "sudo pacman -S --needed wl-clipboard libnotify jq python-gobject gtk3 gtk-layer-shell"
+INSTALL_PACKAGES_COMMAND = "sudo pacman -S --needed wl-clipboard libnotify jq python-gobject"
 FIREWALL_LAN_COMMAND = "sudo ufw allow proto udp from 192.0.2.10 to any port 4242"
 FIREWALL_TAILSCALE_COMMAND = "sudo ufw allow in on tailscale0 to any port 4242 proto udp"
 FIREWALL_STREAMING_LAN_COMMAND = (
@@ -59,12 +59,15 @@ class ProbeCase(AgentCase):
         self.sys_net = self.root / "sys-net"
         self.sys_net.mkdir()
         self.uinput = self.root / "dev-uinput"
+        self.fuse = self.root / "dev-fuse"
+        self.fuse.write_text("")
         self.logind_dirs = [self.root / "logind-lib", self.root / "logind-etc"]
         self.env.update({
             "DIARCHY_OS_RELEASE": str(self.os_release),
             "DIARCHY_MACHINE": "x86_64",
             "DIARCHY_SYS_NET": str(self.sys_net),
             "DIARCHY_UINPUT_PATH": str(self.uinput),
+            "DIARCHY_FUSE_PATH": str(self.fuse),
             "DIARCHY_LOGIND_DIRS": ":".join(str(path) for path in self.logind_dirs),
         })
         self.proc = self.root / "proc"
@@ -438,7 +441,8 @@ class ComponentTests(ProbeCase):
     ABSENT = {
         "lan_mouse": {"installed": False, "version": None, "service_active": False, "listening_udp": False},
         "clipboard": {"installed": False},
-        "file_portal": {"installed": False, "service_active": False},
+        "files": {"installed": False, "service_active": False, "available": False,
+                  "reasons": ["The file service is not installed."]},
         "sunshine": {"installed": False, "service_active": False},
         "windows": {"installed": False, "available": False, "reasons": ["The window engine is not installed."]},
     }
@@ -488,30 +492,92 @@ class ComponentTests(ProbeCase):
         self.probe()
         self.assertIn("ss -H -lun", self.calls())
 
-    def test_clipboard_file_portal_and_sunshine(self) -> None:
+    def test_clipboard_and_sunshine(self) -> None:
         self.install_bin("diarchy-clipboard-remote")
-        self.install_bin("diarchy-file-portal")
         self.install_bin("sunshine")
-        self.fake_systemctl(active=["diarchy-file-portal.service", "diarchy-sunshine.service"])
+        self.fake_systemctl(active=["diarchy-sunshine.service"])
         components = self.probe()["components"]
         self.assertEqual(components["clipboard"], {"installed": True})
-        self.assertEqual(components["file_portal"], {"installed": False, "service_active": True})
         self.assertEqual(components["sunshine"], {"installed": True, "service_active": True})
-        unit = self.home / ".config/systemd/user/diarchy-file-portal.service"
-        unit.parent.mkdir(parents=True)
-        unit.write_text("[Service]\n")
-        self.assertEqual(self.probe()["components"]["file_portal"], {"installed": True, "service_active": True})
-
-    def test_file_portal_needs_its_binary_too(self) -> None:
-        unit = self.home / ".config/systemd/user/diarchy-file-portal.service"
-        unit.parent.mkdir(parents=True)
-        unit.write_text("[Service]\n")
-        self.assertEqual(self.probe()["components"]["file_portal"]["installed"], False)
 
     def test_tailscale_interface_does_not_change_components(self) -> None:
         before = self.probe()["components"]
         (self.sys_net / "tailscale0").mkdir()
         self.assertEqual(self.probe()["components"], before)
+
+
+class FilesTests(ProbeCase):
+    def install_files(self) -> None:
+        self.install_bin("diarchy-files")
+        unit = self.home / ".config/systemd/user/diarchy-files.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Service]\n")
+
+    def files(self) -> dict:
+        return self.probe()["components"]["files"]
+
+    def build_fails(self) -> Path:
+        failed = self.home / ".local/share/diarchy/files.failed"
+        failed.parent.mkdir(parents=True, exist_ok=True)
+        failed.write_text("error\n")
+        return failed
+
+    def test_an_installed_and_running_service_is_available(self) -> None:
+        self.install_files()
+        self.fake_systemctl(active=["diarchy-files.service"])
+        self.assertEqual(self.files(), {"installed": True, "service_active": True, "available": True, "reasons": []})
+        self.assertEqual(self.probe()["required_actions"], [])
+
+    def test_a_service_that_does_not_run_is_not_available(self) -> None:
+        self.install_files()
+        self.assertEqual(self.files(), {"installed": True, "service_active": False, "available": False,
+                                        "reasons": ["The file service is not running."]})
+
+    def test_it_needs_its_program_and_its_unit(self) -> None:
+        self.install_bin("diarchy-files")
+        self.assertIs(self.files()["installed"], False)
+        self.install_files()
+        (self.home / ".local/bin/diarchy-files").unlink()
+        self.assertIs(self.files()["installed"], False)
+
+    def test_without_the_fuse_device_it_is_not_available(self) -> None:
+        self.install_files()
+        self.fake_systemctl(active=["diarchy-files.service"])
+        self.fuse.unlink()
+        files = self.files()
+        self.assertIs(files["available"], False)
+        self.assertEqual(len(files["reasons"]), 1)
+        self.assertIn(str(self.fuse), files["reasons"][0])
+
+    def test_missing_packages_are_an_action_of_their_own(self) -> None:
+        (self.tools / "fusermount3").unlink()
+        self.tool("pkg-config", "import sys\nsys.exit(sys.argv[-1] == 'fuse3')\n")
+        body = self.probe()
+        action = self.action(body, "files-packages")
+        self.assertEqual((action["severity"], action["command"]), ("recommended", "sudo pacman -S --needed fuse3"))
+        self.assertIn("These packages are missing: fuse3.", body["components"]["files"]["reasons"])
+        self.assertEqual(self.action_ids(body), ["files-packages"])
+
+    def test_a_failed_build_is_reported_until_one_succeeds(self) -> None:
+        self.install_files()
+        self.fake_systemctl(active=["diarchy-files.service"])
+        failed = self.build_fails()
+        body = self.probe()
+        action = self.action(body, "files-build")
+        self.assertEqual((action["severity"], action["command"]), ("recommended", f"cat {failed}"))
+        self.assertEqual(body["components"]["files"]["reasons"], [f"The file service did not build: see {failed}."])
+        failed.unlink()
+        self.assertEqual(self.probe()["required_actions"], [])
+
+    def test_a_card_that_cannot_show_windows_hides_nothing_about_files(self) -> None:
+        self.sysfs.gpu("card1", "nvidia", "renderD129", boot_vga=False)
+        (self.proc / "42").mkdir(parents=True)
+        (self.proc / "42/environ").write_bytes(b"AQ_DRM_DEVICES=/dev/dri/renderD129\0")
+        (self.tools / "cc").unlink()
+        self.build_fails()
+        body = self.probe()
+        self.assertEqual(self.action_ids(body), ["windows-gpu", "files-packages", "files-build"])
+        self.assertEqual(self.action(body, "files-packages")["command"], "sudo pacman -S --needed gcc")
 
 
 class KvmPayloadTests(ProbeCase):

@@ -62,11 +62,9 @@ Diarchy clipboard/file-transfer client installation plan
 - Install reviewed commands under ~/.local/bin
 - Install private drop folders under ~/Drop
 - Install ~/Applications/Diarchy Drop.app with bundle id $DROP_BUNDLE_ID
-- Compile and install ~/Applications/Diarchy File Portal.app with bundle id $FILE_PORTAL_BUNDLE_ID
 - Compile and install ~/.local/bin/diarchy-pasteboard
-- Install ~/.local/bin/diarchy-link, and restart the clipboard and file portals when they are running
-- Install ~/.local/bin/diarchy-file-portal-receiver
-- Install ~/.local/bin/diarchy-file-portal-send
+- Install ~/.local/bin/diarchy-link, and restart the clipboard link when it is running
+- Stop and remove the File Portal app and programs of an older version
 EOF
   exit 0
 elif (( $# > 0 )); then
@@ -140,21 +138,16 @@ for path in \
   "$BIN_DIR/diarchy-lan-learn" \
   "$BIN_DIR/diarchy-terminal" \
   "$BIN_DIR/diarchy-host-key" \
-  "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" \
-  "$BIN_DIR/diarchy-file-portal-receiver" \
-  "$BIN_DIR/diarchy-file-portal-send"; do
+  "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"; do
   refuse_symlink "$path"
 done
 assert_replaceable_dir "$HOME/Drop/from-host"
 assert_replaceable_bundle "$DROP_APP" "$DROP_BUNDLE_ID"
-assert_replaceable_bundle "$FILE_PORTAL_APP" "$FILE_PORTAL_BUNDLE_ID"
 
 work_dir=$(mktemp -d "${TMPDIR:-$HOME/Library/Caches}/diarchy-drop-client.XXXXXX")
 backup_dir="$work_dir/backup"
 stage_parent=
 drop_stage_app=
-file_portal_stage_app=
-compiled_file_portal_bin="$work_dir/diarchy-file-portal"
 compiled_pasteboard_bin="$work_dir/diarchy-pasteboard"
 atomic_replace_helper="$work_dir/atomic-app-replace.py"
 lock_dir="$APPLICATIONS_DIR/.Diarchy Drop.install.lock"
@@ -162,13 +155,16 @@ commit_started=0
 lock_taken=0
 link_was_on=0
 
-# The clipboard bridge and file portals of this installation, for `diarchy-link`.
+# What an older version installed for its file portal; `diarchy-link` ends what still runs from there.
+old_portal_receiver=$BIN_DIR/diarchy-file-portal-receiver
+old_portal_sender=$BIN_DIR/diarchy-file-portal-send
+
+# The clipboard bridge of this installation, and where the old file portal runs from, for `diarchy-link`.
 link_env=(
   "CLIPBOARD_BRIDGE_BIN=$BIN_DIR/diarchy-clipboard-bridge"
   "PASTEBOARD_BIN=$BIN_DIR/diarchy-pasteboard"
   "FILE_PORTAL_APP=$FILE_PORTAL_APP"
-  "FILE_PORTAL_RECEIVER_BIN=$BIN_DIR/diarchy-file-portal-receiver"
-  "FILE_PORTAL_SENDER_BIN=$BIN_DIR/diarchy-file-portal-send"
+  "FILE_PORTAL_RECEIVER_BIN=$old_portal_receiver"
 )
 
 start_link() {
@@ -188,8 +184,8 @@ owned_paths=(
   "$BIN_DIR/diarchy-terminal"
   "$BIN_DIR/diarchy-host-key"
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"
-  "$BIN_DIR/diarchy-file-portal-receiver"
-  "$BIN_DIR/diarchy-file-portal-send"
+  "$old_portal_receiver"
+  "$old_portal_sender"
   "$HOME/Drop/from-host"
   "$DROP_APP"
   "$FILE_PORTAL_APP"
@@ -223,7 +219,7 @@ cleanup() {
     restore_backup
   fi
   if (( link_was_on )) && (( rc != 0 )) && ! start_link; then
-    printf '[warn] The clipboard and file portals were stopped; switch Diarchy off and on again\n' >&2
+    printf '[warn] The clipboard link was stopped; switch Diarchy off and on again\n' >&2
   fi
   release_lock
   if [[ -n "$stage_parent" ]]; then
@@ -295,42 +291,12 @@ PY
   fi
 }
 
-build_file_portal_app() {
-  "$INSTALL_BIN" -d -m 755 "$file_portal_stage_app/Contents/MacOS" "$file_portal_stage_app/Contents/Resources"
-  "$SWIFTC_BIN" -O -framework AppKit \
-    "$SOURCE_DIR/File Portal Staging.swift" \
-    "$SOURCE_DIR/Diarchy File Portal.swift" \
-    -o "$compiled_file_portal_bin"
-  "$INSTALL_BIN" -m 755 "$compiled_file_portal_bin" "$file_portal_stage_app/Contents/MacOS/diarchy-file-portal"
-  cat >"$file_portal_stage_app/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>diarchy-file-portal</string>
-  <key>CFBundleIdentifier</key>
-  <string>$FILE_PORTAL_BUNDLE_ID</string>
-  <key>CFBundleName</key>
-  <string>Diarchy File Portal</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSUIElement</key>
-  <true/>
-</dict>
-</plist>
-EOF
-  "$CODESIGN_BIN" --force --deep --sign - "$file_portal_stage_app"
-  [[ "$(bundle_id "$file_portal_stage_app")" == "$FILE_PORTAL_BUNDLE_ID" ]] || fail "compiled file portal bundle identity is unexpected"
-}
-
 commit_started=1
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -d -m 700 "$APPLICATIONS_DIR"
 
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -d -m 700 "$BIN_DIR" "$HOME/Drop/from-host"
 stage_parent=$(mktemp -d "$APPLICATIONS_DIR/.Diarchy Drop.stage.XXXXXX")
 drop_stage_app="$stage_parent/Diarchy Drop.app"
-file_portal_stage_app="$stage_parent/Diarchy File Portal.app"
 "$OSACOMPILE_BIN" -o "$drop_stage_app" "$SOURCE_DIR/Diarchy Drop.applescript"
 if ! "$PLIST_BUDDY_BIN" -c "Set :CFBundleIdentifier $DROP_BUNDLE_ID" \
   "$drop_stage_app/Contents/Info.plist" >/dev/null 2>&1; then
@@ -339,17 +305,26 @@ if ! "$PLIST_BUDDY_BIN" -c "Set :CFBundleIdentifier $DROP_BUNDLE_ID" \
 fi
 "$CODESIGN_BIN" --force --deep --sign - "$drop_stage_app"
 [[ "$(bundle_id "$drop_stage_app")" == "$DROP_BUNDLE_ID" ]] || fail "compiled drop bundle identity is unexpected"
-build_file_portal_app
 "$SWIFTC_BIN" -O -framework AppKit "$SOURCE_DIR/diarchy-pasteboard.swift" -o "$compiled_pasteboard_bin"
-# Stop a running link (also one that `diarchy-kvm` of an earlier version started) before its files change.
+# Stop a running link (also one that `diarchy-kvm` of an earlier version started) before its files change. `off`
+# runs also when the link is off: it ends a file portal of an older version, which `status` does not report.
 link_status=$(env "${link_env[@]}" "$SOURCE_DIR/diarchy-link" status || true)
 case $link_status in
   "Diarchy Link: off "*|"Diarchy Link: absent "*) ;;
-  *)
-    link_was_on=1
-    env "${link_env[@]}" "$SOURCE_DIR/diarchy-link" off >/dev/null
-    ;;
+  *) link_was_on=1 ;;
 esac
+env "${link_env[@]}" "$SOURCE_DIR/diarchy-link" off >/dev/null
+removed_portal=0
+for path in "$old_portal_receiver" "$old_portal_sender"; do
+  [[ -e $path || -L $path ]] || continue
+  rm -f -- "$path"
+  removed_portal=1
+done
+# Another program's app under this name stays.
+if [[ $(bundle_id "$FILE_PORTAL_APP") == "$FILE_PORTAL_BUNDLE_ID" ]]; then
+  rm -rf -- "$FILE_PORTAL_APP"
+  removed_portal=1
+fi
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-clipboard-bridge" "$BIN_DIR/diarchy-clipboard-bridge"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-kvm" "$BIN_DIR/diarchy-kvm"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-link" "$BIN_DIR/diarchy-link"
@@ -363,14 +338,8 @@ DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-terminal
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-host-key" "$BIN_DIR/diarchy-host-key"
 DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-clipboard-file-transfer-client-doctor" \
   "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor"
-DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-file-portal-receiver" \
-  "$BIN_DIR/diarchy-file-portal-receiver"
-DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m 755 "$SOURCE_DIR/diarchy-file-portal-send" \
-  "$BIN_DIR/diarchy-file-portal-send"
 publish_bundle "$drop_stage_app" "$DROP_APP"
 drop_stage_app=
-publish_bundle "$file_portal_stage_app" "$FILE_PORTAL_APP"
-file_portal_stage_app=
 commit_started=0
 release_lock
 trap - EXIT
@@ -381,11 +350,11 @@ rm -rf "$work_dir"
 
 printf '[ok] Installed Diarchy clipboard/file-transfer client tools\n'
 printf '[ok] Installed Diarchy Drop at %s\n' "$DROP_APP"
-printf '[ok] Installed Diarchy File Portal at %s\n' "$FILE_PORTAL_APP"
+(( ! removed_portal )) || printf '[ok] Removed the File Portal of an older version\n'
 if (( link_was_on )); then
   if start_link; then
-    printf '[ok] Restarted the clipboard and file portals\n'
+    printf '[ok] Restarted the clipboard link\n'
   else
-    printf '[warn] The clipboard and file portals did not start again; switch Diarchy off and on again\n' >&2
+    printf '[warn] The clipboard link did not start again; switch Diarchy off and on again\n' >&2
   fi
 fi

@@ -23,7 +23,7 @@ body:
         - Off
         - KVM
         - Streaming
-        - Clipboard or file portal
+        - Clipboard or files
         - Installer
     validations:
       required: true

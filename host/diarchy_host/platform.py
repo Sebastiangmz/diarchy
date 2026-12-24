@@ -14,19 +14,8 @@ from diarchy_host.common import (
 ADAPTER_HYPRLAND_ARCH = "hyprland-arch"
 ADAPTER_UNSUPPORTED = "unsupported"
 DEFAULT_OS_RELEASE = "/etc/os-release"
-GI_CHECK = (
-    "import sys\n"
-    "try:\n"
-    "    import gi\n"
-    "except ImportError:\n"
-    "    sys.exit(1)\n"
-    "for package, namespace, version in (('gtk3', 'Gtk', '3.0'), ('gtk-layer-shell', 'GtkLayerShell', '0.1')):\n"
-    "    try:\n"
-    "        gi.require_version(namespace, version)\n"
-    "    except (ValueError, ImportError):\n"
-    "        print(package)\n"
-)
-GI_PACKAGES = ["python-gobject", "gtk3", "gtk-layer-shell"]
+# PyGObject keeps the host awake while its windows are on the Mac (windows/inhibit.py).
+GI_CHECK = "from gi.repository import Gio, GLib\n"
 ACTIVE_MANAGER_STATES = {"running", "degraded"}
 
 
@@ -85,15 +74,23 @@ def _user_manager_active() -> bool:
     return result.stdout.strip() in ACTIVE_MANAGER_STATES
 
 
-def _missing_gi_packages() -> list[str]:
-    """Packages behind the GI bundle that are actually absent (the whole bundle if `gi` itself is unusable)."""
+def _has_gi() -> bool:
     try:
-        result = run([resolve_bin("PYTHON_BIN", "python3"), "-c", GI_CHECK])
+        return run([resolve_bin("PYTHON_BIN", "python3"), "-c", GI_CHECK]).returncode == 0
     except AgentError:
-        return list(GI_PACKAGES)
-    if result.returncode != 0:
-        return list(GI_PACKAGES)
-    return [package for package in result.stdout.split() if package in GI_PACKAGES]
+        return False
+
+
+def missing_build_packages(commands: dict[str, str], modules: dict[str, str]) -> list[str]:
+    """The packages that are missing to build a program here: `commands` and `modules` (of pkg-config) by package."""
+    missing = [package for command, package in commands.items() if shutil.which(command) is None]
+    pkg_config = shutil.which(resolve_bin("PKG_CONFIG_BIN", "pkg-config"))
+    if pkg_config is None:
+        missing.append("pkgconf")
+    else:
+        missing += [package for module, package in modules.items()
+                    if run([pkg_config, "--exists", module]).returncode != 0]
+    return list(dict.fromkeys(missing))
 
 
 class HyprlandArchAdapter:
@@ -148,7 +145,8 @@ class HyprlandArchAdapter:
             missing.append("jq")
         if not present("curl"):
             missing.append("curl")
-        missing.extend(_missing_gi_packages())
+        if not _has_gi():
+            missing.append("python-gobject")
         return missing
 
     def install_command(self, packages: list[str]) -> str:

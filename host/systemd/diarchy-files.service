@@ -1,0 +1,15 @@
+[Unit]
+Description=Diarchy files that are dragged between both computers
+Documentation=https://github.com/Sebastiangmz/diarchy
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/diarchy-files daemon
+Restart=on-failure
+RestartSec=2
+# Its FUSE mount needs fusermount3, which is setuid, and other programs must see the mount: no sandboxing here.
+
+[Install]
+WantedBy=graphical-session.target

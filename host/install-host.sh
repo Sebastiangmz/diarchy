@@ -180,8 +180,8 @@ if (( with_streaming )) && streaming_running; then
 fi
 
 install_agent
-# The windows installer writes it again when its build fails.
-rm -f "$HOME/.local/share/diarchy/window-engine.failed"
+# Their installers write these again when a build fails.
+rm -f "$HOME/.local/share/diarchy/window-engine.failed" "$HOME/.local/share/diarchy/files.failed"
 
 probe_args=(probe)
 if (( with_streaming )); then
@@ -192,7 +192,7 @@ printf '%s\n' "$probe_output" | python3 -c "$PROBE_GATE" || exit 2
 
 migrate_pre_rename
 
-installers=(install-lan-mouse.sh install-clipboard-file-transfer.sh install-windows.sh)
+installers=(install-lan-mouse.sh install-clipboard-file-transfer.sh install-windows.sh install-files.sh)
 if (( with_streaming )); then
   installers+=(install.sh)
 fi

@@ -4,7 +4,6 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 BIN_DIR=${BIN_DIR:-"$HOME/.local/bin"}
 UNIT_DIR=${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user
-UNIT_FILE="$UNIT_DIR/diarchy-file-portal.service"
 INSTALL_BIN=${INSTALL_BIN:-/usr/bin/install}
 WL_COPY_BIN=${WL_COPY_BIN:-/usr/bin/wl-copy}
 WL_PASTE_BIN=${WL_PASTE_BIN:-/usr/bin/wl-paste}
@@ -45,8 +44,7 @@ if [[ ${1:-} == --dry-run ]]; then
 Diarchy clipboard/file-transfer host installation plan
 - Install reviewed host commands under ~/.local/bin
 - Install private drop folders under ~/Drop
-- Install diarchy-file-portal-ingest for atomic Mac portal drops
-- Install diarchy-file-portal.service under ~/.config/systemd/user
+- Stop, disable and remove the file portal of an older version
 EOF
   exit 0
 elif (( $# > 0 )); then
@@ -58,22 +56,22 @@ for command in "$INSTALL_BIN" "$WL_COPY_BIN" "$WL_PASTE_BIN" "$RSYNC_BIN" "$PYTH
 done
 "$PYTHON_BIN" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' \
   || fail "required Python version is 3.11 or newer: $PYTHON_BIN"
-"$PYTHON_BIN" -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GtkLayerShell", "0.1"); from gi.repository import Gdk, Gtk, GtkLayerShell' \
-  || fail "required PyGObject GTK 3 and GtkLayerShell 0.1 are unavailable"
 "$SYSTEMCTL_BIN" is-active --quiet sshd.service \
   || fail "required sshd.service is not active"
-for path in \
-  "$BIN_DIR/diarchy-clipboard-remote" \
-  "$BIN_DIR/diarchy-file-transfer-host-doctor" \
-  "$BIN_DIR/diarchy-file-portal" \
-  "$BIN_DIR/diarchy-file-portal-remote" \
-  "$BIN_DIR/diarchy-file-portal-ingest" \
-  "$UNIT_FILE"; do
+
+# What an older version installed for its file portal.
+legacy_unit=diarchy-file-portal.service
+legacy_files=(
+  "$BIN_DIR/diarchy-file-portal"
+  "$BIN_DIR/diarchy-file-portal-remote"
+  "$BIN_DIR/diarchy-file-portal-ingest"
+  "$UNIT_DIR/$legacy_unit"
+)
+for path in "$BIN_DIR/diarchy-clipboard-remote" "$BIN_DIR/diarchy-file-transfer-host-doctor"; do
   refuse_symlink "$path"
 done
 assert_replaceable_dir "$HOME/Drop/from-mac"
 assert_replaceable_dir "$HOME/Drop/to-mac"
-assert_replaceable_dir "$UNIT_DIR"
 
 lock_dir="$HOME/.diarchy-file-transfer.install.lock"
 lock_taken=0
@@ -107,10 +105,14 @@ printf '%s\n' "$$" >"$lock_dir/owner"
 
 service_was_enabled=0
 service_was_active=0
-"$SYSTEMCTL_BIN" --user is-enabled --quiet diarchy-file-portal.service >/dev/null 2>&1 \
+"$SYSTEMCTL_BIN" --user is-enabled --quiet "$legacy_unit" >/dev/null 2>&1 \
   && service_was_enabled=1
-"$SYSTEMCTL_BIN" --user is-active --quiet diarchy-file-portal.service >/dev/null 2>&1 \
+"$SYSTEMCTL_BIN" --user is-active --quiet "$legacy_unit" >/dev/null 2>&1 \
   && service_was_active=1
+legacy_present=0
+for path in "${legacy_files[@]}"; do
+  [[ ! -e $path && ! -L $path ]] || legacy_present=1
+done
 
 backup_root=$("$MKTEMP_BIN" -d "${TMPDIR:-/tmp}/diarchy-host-install.XXXXXX")
 transaction_active=1
@@ -118,16 +120,12 @@ stage_files=()
 file_destinations=(
   "$BIN_DIR/diarchy-clipboard-remote"
   "$BIN_DIR/diarchy-file-transfer-host-doctor"
-  "$BIN_DIR/diarchy-file-portal"
-  "$BIN_DIR/diarchy-file-portal-remote"
-  "$BIN_DIR/diarchy-file-portal-ingest"
-  "$UNIT_FILE"
+  "${legacy_files[@]}"
 )
 directory_destinations=(
   "$BIN_DIR"
   "$HOME/Drop/from-mac"
   "$HOME/Drop/to-mac"
-  "$UNIT_DIR"
 )
 file_existed=()
 directory_existed=()
@@ -135,7 +133,7 @@ directory_modes=()
 
 for index in "${!file_destinations[@]}"; do
   destination=${file_destinations[$index]}
-  if [[ -e "$destination" ]]; then
+  if [[ -e "$destination" || -L "$destination" ]]; then
     file_existed[$index]=1
     "$CP_BIN" -a -- "$destination" "$backup_root/file-$index"
   else
@@ -172,19 +170,10 @@ rollback() {
       rmdir -- "$destination" >/dev/null 2>&1
     fi
   done
-  rmdir -- "$HOME/Drop" "$HOME/.local" "$HOME/.config/systemd/user" \
-    "$HOME/.config/systemd" "$HOME/.config" >/dev/null 2>&1
-  "$SYSTEMCTL_BIN" --user daemon-reload >/dev/null 2>&1
-  if (( service_was_enabled == 1 )); then
-    "$SYSTEMCTL_BIN" --user enable diarchy-file-portal.service >/dev/null 2>&1
-  else
-    "$SYSTEMCTL_BIN" --user disable diarchy-file-portal.service >/dev/null 2>&1
-  fi
-  if (( service_was_active == 1 )); then
-    "$SYSTEMCTL_BIN" --user restart diarchy-file-portal.service >/dev/null 2>&1
-  else
-    "$SYSTEMCTL_BIN" --user stop diarchy-file-portal.service >/dev/null 2>&1
-  fi
+  rmdir -- "$HOME/Drop" "$HOME/.local" >/dev/null 2>&1
+  (( ! legacy_present )) || "$SYSTEMCTL_BIN" --user daemon-reload >/dev/null 2>&1
+  (( ! service_was_enabled )) || "$SYSTEMCTL_BIN" --user enable "$legacy_unit" >/dev/null 2>&1
+  (( ! service_was_active )) || "$SYSTEMCTL_BIN" --user restart "$legacy_unit" >/dev/null 2>&1
 }
 
 cleanup() {
@@ -210,17 +199,18 @@ publish_file() {
   DIARCHY_INSTALL_PHASE=commit "$INSTALL_BIN" -m "$mode" "$source" "$stage"
   "$MV_BIN" "$stage" "$destination"
 }
-"$INSTALL_BIN" -d -m 700 "$BIN_DIR" "$HOME/Drop/from-mac" "$HOME/Drop/to-mac" "$UNIT_DIR"
+
+(( ! service_was_active )) || "$SYSTEMCTL_BIN" --user stop "$legacy_unit"
+(( ! service_was_enabled )) || "$SYSTEMCTL_BIN" --user disable "$legacy_unit"
+if (( legacy_present )); then
+  "$RM_BIN" -f -- "${legacy_files[@]}"
+  "$SYSTEMCTL_BIN" --user daemon-reload
+fi
+"$INSTALL_BIN" -d -m 700 "$BIN_DIR" "$HOME/Drop/from-mac" "$HOME/Drop/to-mac"
 publish_file "$SCRIPT_DIR/diarchy-clipboard-remote" "$BIN_DIR/diarchy-clipboard-remote" 755
 publish_file "$SCRIPT_DIR/diarchy-file-transfer-host-doctor" \
   "$BIN_DIR/diarchy-file-transfer-host-doctor" 755
-publish_file "$SCRIPT_DIR/diarchy-file-portal" "$BIN_DIR/diarchy-file-portal" 755
-publish_file "$SCRIPT_DIR/diarchy-file-portal-remote" "$BIN_DIR/diarchy-file-portal-remote" 755
-publish_file "$SCRIPT_DIR/diarchy-file-portal-ingest" "$BIN_DIR/diarchy-file-portal-ingest" 755
-publish_file "$SCRIPT_DIR/systemd/diarchy-file-portal.service" "$UNIT_FILE" 644
-"$SYSTEMCTL_BIN" --user daemon-reload
-"$SYSTEMCTL_BIN" --user enable diarchy-file-portal.service
-"$SYSTEMCTL_BIN" --user restart diarchy-file-portal.service
 
 transaction_active=0
 printf '[ok] Installed Diarchy clipboard/file-transfer host tools\n'
+(( ! legacy_present )) || printf '[ok] Removed the file portal of an older version\n'
