@@ -18,7 +18,9 @@ enum { REQUESTS = 256 };
 static struct fuse *mounted; // never destroyed: its loop may still run when the service ends
 static char *mounted_at;
 
-static bool interrupted(void) { return fuse_interrupted(); }
+// Nor may the main thread wait, whose id is the process's: all that is waited for arrives through it. It gets an error
+// instead when it comes here by a path that store_lstat does not know for the mount's, such as through a link.
+static bool interrupted(void) { return fuse_interrupted() || fuse_get_context()->pid == getpid(); }
 
 static void unmount(const char *path) {
     extern char **environ;
@@ -35,6 +37,8 @@ static void *on_init(struct fuse_conn_info *connection, struct fuse_config *conf
     // Without this libfuse tells the kernel to send no interrupts, and a killed program would hang on what it waits
     // for. libfuse uses SIGUSR1 for it.
     config->intr = 1;
+    // Or the kernel lets one call at a time into a folder, and a listing that waits would hold every other one there.
+    fuse_set_feature_flag(connection, FUSE_CAP_PARALLEL_DIROPS);
     connection->max_background = REQUESTS;
     connection->congestion_threshold = REQUESTS;
     return NULL;

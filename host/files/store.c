@@ -731,6 +731,14 @@ int store_attributes(const char *path, struct stat *status, bool (*interrupted)(
     return result;
 }
 
+static bool give_up(void) { return true; }
+
+int store_lstat(const char *path, struct stat *status) {
+    size_t length = strlen(mount_path);
+    if (strncmp(path, mount_path, length) || path[length] != '/') return lstat(path, status);
+    return store_attributes(path + length, status, give_up);
+}
+
 int store_list(const char *path, bool (*interrupted)(void), store_name_handler name, void *into) {
     struct arrival *arrival;
     uint32_t index;

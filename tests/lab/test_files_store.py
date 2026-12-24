@@ -45,6 +45,14 @@ def record(number: int, folder: int, name: bytes, size: int = 0, is_folder: bool
     return RECORD.pack(number, folder, kind, int(executable), size, modified, len(name)) + name
 
 
+def abort_mounts(home: Path) -> None:
+    """Ends every call that hangs on a FUSE mount below `home`, the harness's own too."""
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        if fields[4].startswith(f"{home}/"):
+            Path(f"/sys/fs/fuse/connections/{fields[2].split(':')[1]}/abort").write_text("1")
+
+
 class Harness:
     def __init__(self, binary: Path, home: Path) -> None:
         # libfuse keeps names in memory that it maps itself, where the leak sanitizer does not look.
@@ -53,6 +61,7 @@ class Harness:
         options = f"suppressions={ignored}:print_suppressions=0"
         self.process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         env={**os.environ, "HOME": str(home), "LSAN_OPTIONS": options})
+        self.home = home
         self.replies = collections.defaultdict(queue.Queue)  # of each stream
         self.frames = queue.Queue()  # what `wire_send` got
         self.sending = threading.Lock()
@@ -76,7 +85,11 @@ class Harness:
             self.process.stdin.flush()
 
     def reply(self, stream: int = 0, timeout: float = 20) -> str:
-        return self.replies[stream].get(timeout=timeout)
+        try:
+            return self.replies[stream].get(timeout=timeout)
+        except queue.Empty:
+            abort_mounts(self.home)
+            raise AssertionError("the harness hangs") from None
 
     def ask(self, command: str, data: bytes = b"", stream: int = 0) -> str:
         self.send("?", stream, command.encode() + b"\0" + data)
@@ -103,6 +116,19 @@ class HarnessTest(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="home-", dir=self.work))
         self.harness = Harness(self.binary, self.home)
         self.addCleanup(lambda: self.harness.close())
+
+    def spawn(self, *command: str) -> subprocess.Popen:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.reap, process)
+        return process
+
+    def reap(self, process: subprocess.Popen) -> None:
+        process.kill()
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            abort_mounts(self.home)
+            process.communicate()
 
 
 class NamesTest(HarnessTest):
@@ -260,19 +286,6 @@ class MountTest(HarnessTest):
     def setUp(self) -> None:
         super().setUp()
         self.mount = self.home / ".cache" / "diarchy" / "files"
-
-    def spawn(self, *command: str) -> subprocess.Popen:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(self.reap, process)
-        return process
-
-    def reap(self, process: subprocess.Popen) -> None:
-        process.kill()
-        try:
-            process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.harness.process.kill()  # the end of the mount frees what still waits on it
-            process.communicate()
 
     def test_a_read_waits_for_the_bytes_and_gets_all_of_them(self) -> None:
         content = pattern(3 * 65536 - 100)
@@ -711,6 +724,31 @@ class SendingTest(HarnessTest):
     def nothing_more(self, seconds: float = 0.3) -> None:
         with self.assertRaises(queue.Empty):
             self.harness.frames.get(timeout=seconds)
+
+    def test_a_drag_out_of_the_mount_does_not_wait_for_what_only_the_caller_brings(self) -> None:
+        arriving = Transfer(self.harness, [record(1, 0, b"folder", is_folder=True)])
+        [folder] = arriving.paths()
+        arriving.expect(arriving.entries(record(2, 1, b"known", size=3)))
+        (self.home / "shortcut").symlink_to(folder)
+        absent = [self.uri(folder / "absent"), self.uri(self.home / "shortcut" / "other")]
+        # Other programs wait in the same folder, one of them for the very same name.
+        self.assertTrue(waits(self.spawn("stat", str(folder / "absent"))))
+        self.assertTrue(waits(self.spawn("ls", str(folder))))
+        self.assertEqual(self.spawn("stat", str(folder / "known")).wait(timeout=2), 0, "a listing holds nobody up")
+
+        started = time.monotonic()
+        self.assertRegex(Sent(self.harness, absent).answer, "^err .+")
+        sent = Sent(self.harness, [self.uri(folder / "known"), *absent], stream=4)
+        self.assertEqual(sent.answer, "ok")
+        self.assertLess(time.monotonic() - started, 0.5)
+        arriving.file(2, b"now")
+        sent.receive()
+        self.assertEqual((sent.files(), sent.listed), ({"known": b"now"}, (1, 3, 2)))
+
+        arriving.expect(arriving.listed())
+        again = Sent(self.harness, [self.uri(folder), self.uri(self.home / "shortcut" / "known")], stream=6)
+        again.receive()
+        self.assertEqual(again.files(), {"folder/known": b"now", "known": b"now"})
 
     def test_a_tree_arrives_as_it_is(self) -> None:
         names = ["Año #1 100%.txt", "An\u0303o.txt", "-dash", "n" * 255, "sub/deep/big.bin", "sub/empty"]
