@@ -4,20 +4,30 @@ import Foundation
 public struct WindowsHelperSettings: Equatable, Sendable {
     public var hostSide: KVMSide
     public var kvm: Bool
+    public var windows: Bool
+    /// Files belong to the link and are on with it.
+    public var files: Bool
 
-    public init(hostSide: KVMSide, kvm: Bool) {
+    public init(hostSide: KVMSide, kvm: Bool, windows: Bool, files: Bool) {
         self.hostSide = hostSide
         self.kvm = kvm
+        self.windows = windows
+        self.files = files
     }
 
-    /// `nil` when the helper must not run: the feature is switched off, or the setup does not reach a confirmed host
+    var command: WindowsHelperCommand {
+        .settings(hostSide: hostSide.rawValue, kvm: kvm, windows: windows, files: files)
+    }
+
+    /// `nil` when the helper must not run: both its jobs are switched off, or the setup does not reach a confirmed host
     /// key yet (the first three steps of the checklist). Whether the host answers is the helper's own business.
     public init?(config: DiarchyConfig?, checklist: ChecklistResult?, mode: Mode) {
         let needed: Set<StepID> = [.components, .configuration, .hostKey]
-        guard let config, config.windowsEnabled, let checklist,
+        guard let config, config.windowsEnabled || config.linkEnabled, let checklist,
             checklist.steps.allSatisfy({ !needed.contains($0.id) || $0.state == .ok })
         else { return nil }
-        self.init(hostSide: config.kvmSide, kvm: mode == .kvm)
+        self.init(
+            hostSide: config.kvmSide, kvm: mode == .kvm, windows: config.windowsEnabled, files: config.linkEnabled)
     }
 }
 
@@ -91,7 +101,7 @@ public actor WindowsHelperController {
             return
         }
         if process != nil {
-            send(.settings(hostSide: wanted.hostSide.rawValue, kvm: wanted.kvm))
+            send(wanted.command)
         } else if retry == nil {
             start()
         }
@@ -155,7 +165,7 @@ public actor WindowsHelperController {
         }
         process = started
         startedAt = now()
-        send(.settings(hostSide: settings.hostSide.rawValue, kvm: settings.kvm))
+        send(settings.command)
         if let suspendReason { send(.suspend(reason: suspendReason)) }
         publish()
         Task {

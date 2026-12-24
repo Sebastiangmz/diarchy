@@ -99,7 +99,8 @@ final class Helper {
         case .resume:
             suspendedFor = nil
             session.resume()
-        case .settings(let hostSide, let kvm):
+        case .stopTransfer: break
+        case .settings(let hostSide, let kvm, _, _):
             overview.hostSide = KVMSide(rawValue: hostSide) ?? .left
             overview.kvm = kvm
             // The first word of Diarchy.app; a `suspend` can follow it at once. Later calls change nothing.

@@ -12,7 +12,7 @@ private let scriptedHelper = #"""
     [ -e "$dir/hang" ] && trap '' TERM
     status() {
         printf '{"state":"%s","message":"","taken":%d,"sent":0,"can_record_screen":true,"can_control":true,%s}\n' "$1" "$2" \
-            '"shortcut_problem":""'
+            '"shortcut_problem":"","files":{"state":"off","message":"","transfers":[]}'
     }
     echo started >>"$dir/log"
     status connecting 0
@@ -107,8 +107,8 @@ private final class Rig {
     }
 }
 
-private let left = WindowsHelperSettings(hostSide: .left, kvm: false)
-private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: false))
+private let left = WindowsHelperSettings(hostSide: .left, kvm: false, windows: true, files: true)
+private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: false, windows: true, files: true))
 
 @Suite(.timeLimit(.minutes(1))) struct WindowsHelperControllerTests {
     @Test func startsTheHelperWithTheSettingsAndPublishesWhatItSays() async throws {
@@ -124,10 +124,10 @@ private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: fal
         let rig = try Rig()
         await rig.controller.configure(left)
         await rig.controller.configure(left)
-        await rig.controller.configure(WindowsHelperSettings(hostSide: .top, kvm: true))
+        await rig.controller.configure(WindowsHelperSettings(hostSide: .top, kvm: true, windows: true, files: true))
         await rig.heard(2)
         #expect(
-            try rig.entries() == [.word("started"), leftCommand, .command(.settings(hostSide: "top", kvm: true))])
+            try rig.entries() == [.word("started"), leftCommand, .command(.settings(hostSide: "top", kvm: true, windows: true, files: true))])
     }
 
     @Test func aHelperThatEndsIsStartedAgainAfterGrowingPausesUpToAMinute() async throws {
@@ -284,10 +284,11 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
         probe: nil)
 }
 
-private func configuration(windows: Bool = true) -> DiarchyConfig {
+private func configuration(windows: Bool = true, link: Bool = true) -> DiarchyConfig {
     var config = DiarchyConfig(sshUser: "alice", lanHost: "192.0.2.10")
     config.kvmSide = .top
     config.windowsEnabled = windows
+    config.linkEnabled = link
     return config
 }
 
@@ -295,10 +296,10 @@ private func configuration(windows: Bool = true) -> DiarchyConfig {
     @Test func theHelperGetsTheSideAndWhetherKVMIsOn() {
         #expect(
             WindowsHelperSettings(config: configuration(), checklist: checklist(), mode: .kvm)
-                == WindowsHelperSettings(hostSide: .top, kvm: true))
+                == WindowsHelperSettings(hostSide: .top, kvm: true, windows: true, files: true))
         #expect(
             WindowsHelperSettings(config: configuration(), checklist: checklist(), mode: .streaming)
-                == WindowsHelperSettings(hostSide: .top, kvm: false))
+                == WindowsHelperSettings(hostSide: .top, kvm: false, windows: true, files: true))
     }
 
     /// Only what the two SSH sessions need: components, configuration and the confirmed host key.
@@ -309,7 +310,7 @@ private func configuration(windows: Bool = true) -> DiarchyConfig {
 
     @Test(arguments: [
         (nil, checklist()),
-        (configuration(windows: false), checklist()),
+        (configuration(windows: false, link: false), checklist()),
         (configuration(), nil),
         (configuration(), checklist([.components: .actionRequired])),
         (configuration(), checklist([.configuration: .failed])),
