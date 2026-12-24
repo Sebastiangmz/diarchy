@@ -216,7 +216,8 @@ C, in `host/files/`, built on the Host by its installer with `wayland`, `fuse3` 
 - Two names in one folder that this Mac's disk takes for the same (`a.txt`, `A.txt`): the second one arrives as `A 2.txt`.
 - **Menu.** While files are on the way: what, how much of it, and Stop. The link's row says when files cannot cross and why.
 - **Notices** come from the computer that got the files, where the user looks: files are in `Drop`, something was left out, a transfer
-  failed. A transfer that just works says nothing.
+  failed. When the Host fails or refuses a transfer (`R` 3), the Mac says so too, because a locked Host shows no notice. A transfer
+  that just works says nothing.
 
 ## 9. Failures
 

@@ -590,14 +590,18 @@ final class FileDragController {
             transfer.sending.stop()
             outgoing[stream]?.returned = true
             feed(.message(.back, stream: stream))
-        case .result(let result, _):
+        case .result(let result, let reason):
             guard stream % 2 == 1 else { return }
             switch result {
             case .dropped, .inDrop:
                 outgoing[stream]?.answered = true
-            case .cancelled, .failed:
-                // The Host tells why, where the files were to go.
+            case .cancelled:
                 outgoing.removeValue(forKey: stream)?.sending.stop()
+            case .failed:
+                // Said here too: a locked Host shows no notice.
+                guard let transfer = outgoing.removeValue(forKey: stream) else { break }
+                transfer.sending.stop()
+                say("Files were not sent to the host", reason)
             }
             feed(.message(.result(result), stream: stream))
         case .stop(let reason):
