@@ -80,7 +80,7 @@ body:
   - type: dropdown
     id: clipboard_files
     attributes:
-      label: "Result: clipboard and file portal"
+      label: "Result: clipboard and files"
       options: [ok, partial, broken, untested, na]
     validations:
       required: true

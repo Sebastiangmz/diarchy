@@ -90,7 +90,9 @@ The app does these steps for you in the setup checklist. This section shows them
    Leave out `--with-streaming` if you want KVM, clipboard and files only. The installer does this:
    - installs the agent in `~/.local/share/diarchy/agent` and `~/.local/bin/diarchy-host`;
    - runs `diarchy-host probe` and stops if the platform is not supported or a required action is pending;
-   - installs Lan Mouse 0.11.0 and the clipboard and file portal tools, each with a pinned SHA-256 check;
+   - installs Lan Mouse 0.11.0, with a pinned SHA-256 check, and the clipboard and file tools;
+   - builds `diarchy-files` and runs it as the `diarchy-files` user service, for dragging files between the computers;
+   - removes the file portal of an older Diarchy;
    - with `--with-streaming`, or when Diarchy already installed Streaming on this host, installs or upgrades Sunshine and
      the `diarchy-sunshine` and `diarchy-display` user units.
 5. Run the commands that `diarchy-host probe` prints for pending steps, if any. Typical ones are a udev rule for
@@ -118,9 +120,24 @@ Install notes:
   user account on the host: the Mac that connects last takes them over.
 
 On the Mac, the setup checklist also runs `client/install-lan-mouse.sh` (Lan Mouse app), `client/install-clipboard-file-transfer.sh`
-(the clipboard and file link, Diarchy Drop and Diarchy File Portal) and, for Streaming, `client/install.sh` (Moonlight 6.2.0).
+(the clipboard link and Diarchy Drop; it removes the File Portal of an older Diarchy) and, for Streaming,
+`client/install.sh` (Moonlight 6.2.0).
 Copied text and images cross in both directions in every mode; items that a password manager marks as secret do not.
 Grant Accessibility to Lan Mouse in System Settings, then Privacy & Security, when the checklist asks for it.
+
+## Dragging files
+
+The host installer builds `diarchy-files` with a C compiler, pkg-config, wayland and fuse3. It needs `/dev/fuse` and
+`fusermount3`, not root. If a package is missing or the build fails, the rest of Diarchy is installed as usual. The probe
+then names the packages to install, or the file that holds the end of the build's output. Run the command, then install
+on the host again. `diarchy-host probe` also says whether files can be dragged and why not.
+
+The service `diarchy-files` runs with the graphical session. It keeps files that are on their way below
+`~/.cache/diarchy`, and shows them to programs through a read-only mount, `~/.cache/diarchy/files`.
+
+On the Mac, Diarchy Windows does this part; there is nothing else to install. It runs when the clipboard and file link is
+on. Without Accessibility for Diarchy (see below), a dragged file cannot be carried over the edge: let go at the edge,
+and it goes to the `Drop` folder of the other computer.
 
 ## Window passing
 

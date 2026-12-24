@@ -3,13 +3,15 @@ set -uo pipefail
 
 BIN_DIR=${BIN_DIR:-"$HOME/.local/bin"}
 UNIT_DIR=${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user
-UNIT_FILE="$UNIT_DIR/diarchy-file-portal.service"
+UNIT_FILE="$UNIT_DIR/diarchy-files.service"
 WL_PASTE_BIN=${WL_PASTE_BIN:-wl-paste}
 WL_COPY_BIN=${WL_COPY_BIN:-wl-copy}
 RSYNC_BIN=${RSYNC_BIN:-/usr/bin/rsync}
 NOTIFY_SEND_BIN=${NOTIFY_SEND_BIN:-/usr/bin/notify-send}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 SYSTEMCTL_BIN=${SYSTEMCTL_BIN:-/usr/bin/systemctl}
+FUSERMOUNT_BIN=${FUSERMOUNT_BIN:-fusermount3}
+FUSE_DEVICE=${DIARCHY_FUSE_PATH:-/dev/fuse}
 failures=0
 warnings=0
 
@@ -70,41 +72,38 @@ check_python_version() {
   fi
 }
 
-check_python_portal_dependencies() {
-  if [[ -x "$PYTHON_BIN" ]] \
-    && "$PYTHON_BIN" -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("GtkLayerShell", "0.1"); from gi.repository import Gtk, GtkLayerShell' >/dev/null 2>&1; then
-    ok "PyGObject GTK 3 and GtkLayerShell 0.1 are available"
+check_fuse() {
+  if [[ -w "$FUSE_DEVICE" ]]; then
+    ok "$FUSE_DEVICE is usable"
   else
-    fail "PyGObject GTK 3 and GtkLayerShell 0.1 are unavailable"
+    fail "$FUSE_DEVICE is missing or not usable"
   fi
 }
 
 check_user_service() {
   if [[ ! -r "$UNIT_FILE" ]]; then
-    fail "diarchy-file-portal.service is missing"
+    fail "diarchy-files.service is missing"
     return
   fi
-  check_file_mode "$UNIT_FILE" 644 "diarchy-file-portal.service"
-  if grep -Fqx 'ExecStart=%h/.local/bin/diarchy-file-portal' "$UNIT_FILE" \
+  check_file_mode "$UNIT_FILE" 644 "diarchy-files.service"
+  if grep -Fqx 'ExecStart=%h/.local/bin/diarchy-files daemon' "$UNIT_FILE" \
     && grep -Fqx 'WantedBy=graphical-session.target' "$UNIT_FILE"; then
-    ok "diarchy-file-portal.service metadata is expected"
+    ok "diarchy-files.service metadata is expected"
   else
-    fail "diarchy-file-portal.service metadata is unexpected"
+    fail "diarchy-files.service metadata is unexpected"
   fi
   if [[ -x "$SYSTEMCTL_BIN" ]] \
-    && "$SYSTEMCTL_BIN" --user is-enabled --quiet diarchy-file-portal.service \
-    && "$SYSTEMCTL_BIN" --user is-active --quiet diarchy-file-portal.service; then
-    ok "diarchy-file-portal.service is enabled and active"
+    && "$SYSTEMCTL_BIN" --user is-enabled --quiet diarchy-files.service \
+    && "$SYSTEMCTL_BIN" --user is-active --quiet diarchy-files.service; then
+    ok "diarchy-files.service is enabled and active"
   else
-    fail "diarchy-file-portal.service is not enabled and active"
+    fail "diarchy-files.service is not enabled and active"
   fi
 }
 
 check_executable "$BIN_DIR/diarchy-clipboard-remote" "Clipboard remote"
 check_executable "$BIN_DIR/diarchy-file-transfer-host-doctor" "Host doctor"
-check_executable "$BIN_DIR/diarchy-file-portal" "Host file portal"
-check_executable "$BIN_DIR/diarchy-file-portal-remote" "Host file portal remote"
-check_executable "$BIN_DIR/diarchy-file-portal-ingest" "Host file portal ingest"
+check_executable "$BIN_DIR/diarchy-files" "File service"
 check_dir_mode "$HOME/Drop/from-mac" "Drop/from-mac"
 check_dir_mode "$HOME/Drop/to-mac" "Drop/to-mac"
 check_command_available "$WL_PASTE_BIN" "wl-paste"
@@ -112,7 +111,8 @@ check_command_available "$WL_COPY_BIN" "wl-copy"
 check_command_available "$RSYNC_BIN" "rsync"
 check_command_available "$NOTIFY_SEND_BIN" "notify-send"
 check_python_version
-check_python_portal_dependencies
+check_command_available "$FUSERMOUNT_BIN" "fusermount3"
+check_fuse
 check_user_service
 
 printf '[ok] Summary: %d failure(s), %d warning(s)\n' "$failures" "$warnings"

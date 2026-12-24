@@ -1,5 +1,7 @@
 # Bidirectional Edge File Portal Design
 
+> Replaced by [Dragging files between both computers](2026-12-23-file-drag-design.md). The edge portals are gone.
+
 ## 1. Goal
 
 Make file transfer feel like part of the existing Diarchy KVM session. While `diarchy-kvm` is enabled, each desktop exposes a small drop target on the screen edge facing the other computer:

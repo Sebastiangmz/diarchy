@@ -1,7 +1,7 @@
 # Third-party notices
 
 Diarchy is released under the [MIT license](LICENSE). It uses the programs below. Diarchy does not copy code or
-assets from them. It runs them as separate programs. The only third-party files in this repository are the two Wayland
+assets from them. It runs them as separate programs. The only third-party files in this repository are the three Wayland
 protocol descriptions listed at the end.
 
 The Diarchy installers download Lan Mouse and Sunshine from the official upstream releases. Each download is pinned
@@ -47,16 +47,18 @@ Diarchy does not bundle Moonlight or Tailscale. The user installs Tailscale. Dia
 
 ## Wayland protocol descriptions
 
-The window engine is compiled from two protocol files that are copied into `host/window-engine/protocols/`. Each file
-carries its own copyright and permission notice, under the MIT license.
+The window engine and the file service are compiled from protocol files that are copied into
+`host/window-engine/protocols/` and `host/files/protocols/`. Each file carries its own copyright and permission notice.
 
 - `virtual-keyboard-unstable-v1.xml`: Copyright (C) 2008-2011 Kristian Høgsberg, 2010-2013 Intel Corporation,
   2012-2013 Collabora, Ltd., 2018 Purism SPC. Upstream: https://gitlab.freedesktop.org/wlroots/wlroots
 - `wlr-virtual-pointer-unstable-v1.xml`: Copyright (C) 2019 Josef Gajdusek.
   Upstream: https://gitlab.freedesktop.org/wlroots/wlr-protocols
+- `wlr-layer-shell-unstable-v1.xml`: Copyright (C) 2017 Drew DeVault.
+  Upstream: https://gitlab.freedesktop.org/wlroots/wlr-protocols
 
-The engine is built on your host and links the Wayland, FFmpeg, libva, libdrm and libxkbcommon libraries that are
-installed there. Diarchy does not ship or redistribute them.
+The engine and the file service are built on your host and link the libraries that are installed there: Wayland,
+FFmpeg, libva, libdrm, libxkbcommon and libfuse 3. Diarchy does not ship or redistribute them.
 
 ## Not affiliated
 
