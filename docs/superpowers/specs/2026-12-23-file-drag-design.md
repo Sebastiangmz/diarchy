@@ -92,7 +92,7 @@ Stream 0 is the connection. Every transfer has a number that is used once in a c
 | `I` picture | Mac to Host, after `O` | u16 width, u16 height (pixels), u8 scale, BGRA premultiplied: what hangs on the pointer |
 | `T` taken | Host to Mac | empty: the Host's drag ended and its edge is free |
 | `E` entries | source to sink | entry records of what is inside the folders; a folder comes before what it holds |
-| `Y` complete list | source to sink | u32 entries, u64 bytes, u32 left out |
+| `Y` complete list | source to sink | u32 entries, u64 bytes, both of everything that is sent, the items too; u32 left out |
 | `D` data | source to sink | u32 entry, u64 offset, then at most 64 KiB |
 | `F` file end | source to sink | u32 entry, u8: 1 complete, 0 it could not be read or changed meanwhile |
 | `A` arrived | sink to source | u64 bytes of data taken on this stream so far |
@@ -107,6 +107,8 @@ Rules:
 
 - **The list first.** `O` is sent at once with what a look at each item gives. Then `E` and `Y`, while data already flows.
 - Data of a file comes in order, and files one after the other.
+- **Order.** `D` and `F` wait behind all other messages, and keep their order among themselves: an `F` that overtook its data would
+  call half a file complete. So an entry is always listed before its data comes. An `X` throws away what of its transfer still waits.
 - **Window.** A source has at most 2 MiB on the way that `A` did not confirm. So a message that matters to the hand never waits
   behind more than that. The sink confirms at least every 256 KiB.
 - Data flows from the start of the drag, not from the drop, so a small file is there before the user lets go.
