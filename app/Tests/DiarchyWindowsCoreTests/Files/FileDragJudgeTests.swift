@@ -30,9 +30,10 @@ private struct Story {
         return actions
     }
 
-    /// The same, with the drag running on the Mac.
-    mutating func dragFromHost() {
+    /// The same, with the drag running on the Mac. `whole`: all files had arrived when it began.
+    mutating func dragFromHost(whole: Bool = false) {
         _ = carryFromHost()
+        if whole { _ = says(.arrivalComplete(stream: 2)) }
         _ = says(.macDrag(began: true, own: 2))
     }
 }
@@ -107,6 +108,16 @@ struct MacToHostTests {
         #expect(story.says(.pointerOnMac) == [])
     }
 
+    /// The button is still down after the posted release, and a program can begin its drag once more with it.
+    @Test func aSecondDragWithTheSameHandIsNotTaken() {
+        var story = Story()
+        _ = story.carryToHost()
+        #expect(story.says(.macDrag(began: true, own: nil)) == [])
+        #expect(story.says(.atEdge(true)) == [])
+        _ = story.says(.handUp)
+        #expect(story.says(.macDrag(began: true, own: nil)) == [.showEdge])
+    }
+
     @Test func theHostsAnswerEndsTheWatch() {
         var story = Story()
         _ = story.carryToHost()
@@ -167,43 +178,47 @@ struct HostToMacTests {
             ])
     }
 
-    @Test(arguments: [
-        (taken: true, asked: true, complete: false),
-        (taken: true, asked: false, complete: true),
-    ])
-    func aTargetThatGetsTheFilesKeepsThem(taken: Bool, asked: Bool, complete: Bool) {
+    @Test(arguments: [(asked: true, whole: false), (asked: false, whole: true)])
+    func aTargetThatGetsTheFilesKeepsThem(asked: Bool, whole: Bool) {
         var story = Story()
-        story.dragFromHost()
-        if complete { _ = story.says(.arrivalComplete(stream: 2)) }
+        story.dragFromHost(whole: whole)
         #expect(
-            story.says(.dragEnded(stream: 2, taken: taken, askedForFiles: asked)) == [
+            story.says(.dragEnded(stream: 2, taken: true, askedForFiles: asked)) == [
                 .hideEdge, .tellResult(stream: 2, .dropped), .keep(stream: 2),
             ])
     }
 
-    @Test func anAddressTakenBeforeTheFilesArrivedPutsThemIntoDrop() {
+    /// The drag carries no address of what had not arrived when it began, whatever arrives while it runs.
+    @Test(arguments: [false, true])
+    func aDropWithoutThePromiseBeforeTheFilesArrivedPutsThemIntoDrop(arrivedMeanwhile: Bool) {
         var story = Story()
         story.dragFromHost()
+        if arrivedMeanwhile { _ = story.says(.arrivalComplete(stream: 2)) }
         #expect(
             story.says(.dragEnded(stream: 2, taken: true, askedForFiles: false)) == [
                 .hideEdge, .moveToDrop(stream: 2), .tellResult(stream: 2, .inDrop), .keep(stream: 2),
             ])
     }
 
-    @Test func filesCompletedBeforeTheDragBeganCountAsComplete() {
-        var story = Story()
-        _ = story.says(.handDown(onHost: true))
-        _ = story.says(.message(.offer(.carry), stream: 2))
-        _ = story.says(.arrivalComplete(stream: 2))
-        _ = story.says(.message(.taken, stream: 2))
-        _ = story.says(.pointerOnMac)
-        _ = story.says(.macDrag(began: true, own: 2))
-        #expect(story.says(.dragEnded(stream: 2, taken: true, askedForFiles: false)).contains(.keep(stream: 2)))
-    }
-
-    @Test func filesThatNobodyTakesAreNotKept() {
+    /// A browser refuses a drop without an address, which looks as if nobody had taken it.
+    @Test(arguments: [false, true])
+    func lettingGoOfFilesStillArrivingWhereNothingTakesThemPutsThemIntoDrop(arrivedMeanwhile: Bool) {
         var story = Story()
         story.dragFromHost()
+        if arrivedMeanwhile { _ = story.says(.arrivalComplete(stream: 2)) }
+        _ = story.says(.handUp)
+        #expect(
+            story.says(.dragEnded(stream: 2, taken: false, askedForFiles: false)) == [
+                .hideEdge, .moveToDrop(stream: 2), .tellResult(stream: 2, .inDrop),
+            ])
+    }
+
+    /// Escape ends the drag while the button is held; so does letting go where nothing takes files that are all there.
+    @Test(arguments: [(released: false, whole: false), (released: false, whole: true), (released: true, whole: true)])
+    func filesThatNobodyTakesAreNotKept(released: Bool, whole: Bool) {
+        var story = Story()
+        story.dragFromHost(whole: whole)
+        if released { _ = story.says(.handUp) }
         #expect(
             story.says(.dragEnded(stream: 2, taken: false, askedForFiles: false)) == [
                 .hideEdge, .tellResult(stream: 2, .cancelled), .discard(stream: 2),
@@ -289,6 +304,21 @@ struct BackAgainTests {
         // They behave as the files they are: the edge carries them again.
         #expect(story.says(.atEdge(true)) == [.postRelease])
         #expect(story.says(.droppedAtEdge).contains(.offer(.carry)))
+    }
+
+    /// A small file has arrived long before the hand lets go: the Host has not answered yet, and the drag comes back.
+    @Test func aSmallFileThatArrivedLongAgoStillComesBack() {
+        var story = Story()
+        _ = story.carryToHost()
+        #expect(story.says(.timer(.crossing)) == [.watchPointer(true)])
+        #expect(
+            story.says(.message(.back, stream: 1)) == [
+                .watchPointer(false), .postRelease, .watchPointer(true), .pushToMac, .start(.returning),
+            ])
+        #expect(
+            story.says(.pointerOnMac) == [
+                .stopPushing, .watchPointer(false), .cancel(.returning), .startDrag(stream: 1, originals: true),
+            ])
     }
 
     @Test func theMacsFilesThatDoNotComeBackStayWhereTheyAre() {

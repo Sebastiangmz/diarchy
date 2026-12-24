@@ -32,7 +32,16 @@ public struct FileDragJudge: Sendable, Hashable {
         /// `nil` until the judge heard the number of its own offer.
         var stream: UInt32?
         var step: Step
-        var complete = false
+        /// All of the Host's files are here.
+        var whole = false
+    }
+
+    /// A drag of the Host's files that runs on the Mac.
+    private struct Dragged: Sendable, Hashable {
+        /// All files were here when it began, so it carries all their addresses.
+        var whole: Bool
+        /// The hand let go: it did not end by Escape.
+        var released = false
     }
 
     private var kvm = false
@@ -45,8 +54,8 @@ public struct FileDragJudge: Sendable, Hashable {
     private var edgeShown = false
     private var drag: MacDrag?
     private var carry: Carry?
-    /// Drags of the Host's files that run on the Mac and have not ended, and whether their files are all here.
-    private var dragged: [UInt32: Bool] = [:]
+    /// The drags of the Host's files that have not ended.
+    private var dragged: [UInt32: Dragged] = [:]
 
     public init() {}
 
@@ -80,8 +89,7 @@ public struct FileDragJudge: Sendable, Hashable {
         case .dragEnded(let stream, let taken, let askedForFiles):
             dragEnded(stream, taken: taken, askedForFiles: askedForFiles, &actions)
         case .arrivalComplete(let stream):
-            if dragged[stream] != nil { dragged[stream] = true }
-            if carry?.stream == stream { carry?.complete = true }
+            if carry?.stream == stream { carry?.whole = true }
         }
         return actions
     }
@@ -126,8 +134,11 @@ public struct FileDragJudge: Sendable, Hashable {
     }
 
     private mutating func dragBegan(own: UInt32?, _ actions: inout [FileDragAction]) {
+        // The button is still down after the posted release, and a program may begin its drag a second time with it.
+        // While the hand holds the button on the Host, no drag of this Mac's own is one.
+        if own == nil, handOnHost { return }
         if let carry, carry.step == .starting, carry.stream == own, let own {
-            if Self.isFromHost(own) { dragged[own] = carry.complete }
+            if Self.isFromHost(own) { dragged[own] = Dragged(whole: carry.whole) }
             self.carry = nil
         }
         drag = MacDrag(own: own)
@@ -185,6 +196,7 @@ public struct FileDragJudge: Sendable, Hashable {
         handOnHost = false
         tellHandUp(&actions)
         drag?.letGo = true
+        for stream in dragged.keys { dragged[stream]?.released = true }
         // A drag that runs on the Mac ends by itself; before that, the user let go at the Host's edge.
         abandonCarry(&actions)
     }
@@ -266,14 +278,18 @@ public struct FileDragJudge: Sendable, Hashable {
         _ stream: UInt32, taken: Bool, askedForFiles: Bool, _ actions: inout [FileDragAction]
     ) {
         if drag?.own == stream { dragOver(&actions) }
-        if let complete = dragged.removeValue(forKey: stream) {
-            if !taken {
-                actions += [.tellResult(stream: stream, .cancelled), .discard(stream: stream)]
-            } else if askedForFiles || complete {
+        if let ended = dragged.removeValue(forKey: stream) {
+            if taken, askedForFiles || ended.whole {
                 actions += [.tellResult(stream: stream, .dropped), .keep(stream: stream)]
-            } else {
-                // A program took the address of files that are not there yet.
+            } else if taken {
+                // A program took it without the addresses of what had not arrived.
                 actions += [.moveToDrop(stream: stream), .tellResult(stream: stream, .inDrop), .keep(stream: stream)]
+            } else if ended.released, !ended.whole {
+                // A program that reads only addresses got none for a file still arriving and refused the drop, which
+                // cannot be told apart from nobody taking it.
+                actions += [.moveToDrop(stream: stream), .tellResult(stream: stream, .inDrop)]
+            } else {
+                actions += [.tellResult(stream: stream, .cancelled), .discard(stream: stream)]
             }
         } else if carry?.stream == stream, carry?.step == .starting {
             // It never began.
