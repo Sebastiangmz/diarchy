@@ -164,18 +164,15 @@ public struct SetupChecklist: Sendable {
 
     // MARK: Steps
 
-    /// What KVM, the clipboard and files link and the app need at runtime, not only what the Lan Mouse installer
+    /// What KVM, the clipboard link and the app need at runtime, not only what the Lan Mouse installer
     /// copies. Streaming-only pieces (`diarchy-stream`, its doctor, Moonlight) are deliberately absent.
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
         "diarchy-lan-learn", "diarchy-terminal", "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard",
-        "diarchy-file", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
+        "diarchy-file",
     ]
     /// Sourced (never executed) by `diarchy-ssh` and `diarchy-kvm-configure`.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]
-    private static let filePortalApp = "Diarchy File Portal.app"
-    /// `diarchy-link` checks `<app>/Contents/MacOS/diarchy-file-portal` is executable.
-    private static let filePortalExecutable = "Contents/MacOS/diarchy-file-portal"
 
     private func checkComponents() async -> ChecklistStep {
         let fileManager = FileManager.default
@@ -195,11 +192,6 @@ public struct SetupChecklist: Sendable {
         var isDirectory: ObjCBool = false
         let lanMouseExists = fileManager.fileExists(atPath: paths.lanMouseApp.path, isDirectory: &isDirectory)
         if !lanMouseExists || !isDirectory.boolValue { missing.append("Lan Mouse.app") }
-        let portalApp = paths.home.appendingPathComponent("Applications/\(Self.filePortalApp)", isDirectory: true)
-        let portalBinary = portalApp.appendingPathComponent(Self.filePortalExecutable).path
-        if !isFile(portalBinary) || !fileManager.isExecutableFile(atPath: portalBinary) {
-            missing.append(Self.filePortalApp)
-        }
         let outdated = missing.isEmpty ? bundledVersion.flatMap { bundled in
             paths.installedMacVersion() == bundled ? nil : bundled
         } : nil
@@ -337,13 +329,12 @@ public struct SetupChecklist: Sendable {
                     + blocking.map(\.reason).joined(separator: " "),
                 commands: hints)
         }
-        // The host install stops at a pending required action before it installs these three; once the user cleared
+        // The host install stops at a pending required action before it installs these two; once the user cleared
         // the action, the install must run again, which the agent version alone (step 4) cannot tell.
         if let components = probe?.components {
             var missing: [String] = []
             if !components.lanMouse.installed { missing.append("Lan Mouse") }
             if !components.clipboard.installed { missing.append("clipboard") }
-            if !components.filePortal.installed { missing.append("file portal") }
             if !missing.isEmpty {
                 return ChecklistStep(
                     id: .requiredActions, state: .actionRequired,
@@ -352,10 +343,16 @@ public struct SetupChecklist: Sendable {
                     commands: hints, action: .installHost)
             }
         }
-        let message =
+        var message =
             hints.isEmpty
             ? "No pending actions" : "No required actions (\(hints.count) recommended or streaming-only)"
-        return ChecklistStep(id: .requiredActions, state: .ok, message: message, commands: hints)
+        var action: StepAction?
+        // The host install goes on without the file service, so its absence never holds KVM back.
+        if let files = probe?.components.files, !files.available {
+            message += ". Files cannot cross: " + files.reasons.joined(separator: " ")
+            if !files.installed { action = .installHost }
+        }
+        return ChecklistStep(id: .requiredActions, state: .ok, message: message, commands: hints, action: action)
     }
 
     private func checkPairing(_ gathered: inout Gathered) async -> ChecklistStep {

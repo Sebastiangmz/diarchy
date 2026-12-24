@@ -15,11 +15,10 @@ import Testing
     private static let macExecutables = [
         "diarchy-kvm", "diarchy-ssh", "diarchy-kvm-configure", "diarchy-mac-fingerprint", "diarchy-host-key",
         "diarchy-lan-learn", "diarchy-terminal", "diarchy-link", "diarchy-clipboard-bridge", "diarchy-pasteboard",
-        "diarchy-file", "diarchy-file-portal-receiver", "diarchy-file-portal-send",
+        "diarchy-file",
     ]
     /// Scripts sourced by `diarchy-ssh` and `diarchy-kvm-configure`: readable, not executable.
     private static let macScripts = ["diarchy-config.sh", "diarchy-route.sh"]
-    private static let filePortalApp = "Diarchy File Portal.app"
 
     private static func defaultConfig() -> DiarchyConfig {
         var config = DiarchyConfig(sshUser: "user", lanHost: "192.0.2.10", tailscaleHost: "100.64.0.10")
@@ -68,14 +67,6 @@ import Testing
                     ? (scenario.nonExecutable.contains(name) ? 0o000 : 0o644)
                     : (scenario.nonExecutable.contains(name) ? 0o644 : 0o755)
                 try fileManager.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
-            }
-            if !scenario.missing.contains(Self.filePortalApp) {
-                let portal = home.appendingPathComponent("Applications/\(Self.filePortalApp)/Contents/MacOS")
-                try fileManager.createDirectory(at: portal, withIntermediateDirectories: true)
-                let binary = portal.appendingPathComponent("diarchy-file-portal").path
-                try "#!/bin/sh\n".write(toFile: binary, atomically: true, encoding: .utf8)
-                let mode = scenario.nonExecutable.contains(Self.filePortalApp) ? 0o644 : 0o755
-                try fileManager.setAttributes([.posixPermissions: mode], ofItemAtPath: binary)
             }
             if !scenario.missing.contains("Lan Mouse.app") {
                 try fileManager.createDirectory(
@@ -211,7 +202,7 @@ import Testing
 
     @Test(
         "a missing item blocks everything after step 1",
-        arguments: macExecutables + macScripts + ["Lan Mouse.app", filePortalApp])
+        arguments: macExecutables + macScripts + ["Lan Mouse.app"])
     func missingItem(item: String) async throws {
         var scenario = Scenario()
         scenario.missing = [item]
@@ -252,7 +243,7 @@ import Testing
 
     @Test(
         "a non-executable file counts as missing",
-        arguments: macExecutables + [filePortalApp])
+        arguments: macExecutables)
     func nonExecutable(item: String) async throws {
         var scenario = Scenario()
         scenario.nonExecutable = [item]
@@ -275,9 +266,9 @@ import Testing
 
     @Test func everythingMissingListsEveryItem() async throws {
         var scenario = Scenario()
-        scenario.missing = Set(Self.macExecutables + Self.macScripts + ["Lan Mouse.app", Self.filePortalApp])
+        scenario.missing = Set(Self.macExecutables + Self.macScripts + ["Lan Mouse.app"])
         let (result, _) = try await run(scenario)
-        for item in Self.macExecutables + Self.macScripts + ["Lan Mouse.app", Self.filePortalApp] {
+        for item in Self.macExecutables + Self.macScripts + ["Lan Mouse.app"] {
             #expect(result.steps[0].message.contains(item), "\(item)")
         }
     }
@@ -913,12 +904,28 @@ import Testing
             Fixtures.probe(actions: [])
                 .replacingOccurrences(of: #""lan_mouse":{"installed":true"#, with: #""lan_mouse":{"installed":false"#)
                 .replacingOccurrences(of: #""clipboard":{"installed":true}"#, with: #""clipboard":{"installed":false}"#)
-                .replacingOccurrences(of: #""file_portal":{"installed":true"#, with: #""file_portal":{"installed":false"#)
                 + "\n")
         let (result, _) = try await run(scenario)
         #expect(
             result.steps[6].message
-                == "Missing components on the host: Lan Mouse, clipboard, file portal. Install on the host again.")
+                == "Missing components on the host: Lan Mouse, clipboard. Install on the host again.")
+    }
+
+    /// The host install goes on without the file service, so it never holds KVM back.
+    @Test(arguments: [(false, StepAction.installHost as StepAction?), (true, nil)])
+    func filesThatCannotCrossAreSaidButDoNotBlock(installed: Bool, action: StepAction?) async throws {
+        var scenario = Scenario()
+        scenario.probe = Self.ok(
+            Fixtures.probe(actions: []).replacingOccurrences(
+                of: #""files":{"installed":true,"service_active":true,"available":true,"reasons":[]}"#,
+                with: #""files":{"installed":\#(installed),"service_active":false,"available":false,"#
+                    + #""reasons":["FUSE is missing."]}"#) + "\n")
+        let (result, _) = try await run(scenario)
+        let step = result.steps[6]
+        #expect(step.state == .ok)
+        #expect(step.message == "No pending actions. Files cannot cross: FUSE is missing.")
+        #expect(step.action == action)
+        #expect(result.isComplete)
     }
 
     @Test func aPendingRequiredActionComesBeforeTheMissingComponentsAndOffersNoInstall() async throws {
