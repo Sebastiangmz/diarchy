@@ -32,10 +32,10 @@ struct EdgePointer: HostPointer {
         Self.post(.leftMouseUp, at: pointer)
     }
 
-    /// Presses under the pointer: a drag of this Mac starts only from a press.
-    func press() {
-        guard let pointer = CGEvent(source: nil)?.location else { return }
-        Self.post(.leftMouseDown, at: pointer)
+    /// Presses at `point`, in the coordinates of `NSScreen`: a drag of this Mac starts only from a press.
+    func press(at point: NSPoint) {
+        guard let top = NSScreen.screens.first?.frame.maxY else { return }
+        Self.post(.leftMouseDown, at: CGPoint(x: point.x, y: top - point.y))
     }
 
     private static func post(_ type: CGEventType, at point: CGPoint, delta: CGVector = .zero) {

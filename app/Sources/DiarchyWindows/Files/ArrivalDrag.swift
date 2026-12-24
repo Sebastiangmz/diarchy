@@ -91,10 +91,12 @@ final class ArrivalDrag: NSObject, NSDraggingSource {
             // The window server needs a moment to know of the window.
             try? await Task.sleep(for: .milliseconds(15))
             guard !Task.isCancelled else { return }
-            // Only ever press on this panel: a press on another window would do something there.
-            if NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == panel.windowNumber {
+            // Only ever press on this panel: a press on another window would do something there. The hand may be moving,
+            // so it is the same place that is looked at and pressed.
+            let place = NSEvent.mouseLocation
+            if NSWindow.windowNumber(at: place, belowWindowWithWindowNumber: 0) == panel.windowNumber {
                 pressed = true
-                pointer.press()
+                pointer.press(at: place)
                 break
             }
         }
