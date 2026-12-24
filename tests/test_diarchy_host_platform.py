@@ -220,51 +220,27 @@ class PackageTests(PlatformCase):
         (self.tools / "openssl").unlink()
         self.assertEqual(self.adapter().missing_packages(), [])
 
-    def test_failing_gi_import_adds_the_gtk_packages_last(self) -> None:
+    def test_failing_gi_import_adds_pygobject_last(self) -> None:
         self.tool("python3", PYTHON_FAILS)
-        self.assertEqual(self.adapter().missing_packages(), ["python-gobject", "gtk3", "gtk-layer-shell"])
+        self.assertEqual(self.adapter().missing_packages(), ["python-gobject"])
         (self.tools / "jq").unlink()
-        self.assertEqual(self.adapter().missing_packages(),
-                         ["jq", "python-gobject", "gtk3", "gtk-layer-shell"])
+        self.assertEqual(self.adapter().missing_packages(), ["jq", "python-gobject"])
 
-    def gi_stub(self, **overrides: str) -> host_platform.HyprlandArchAdapter:
-        """A real interpreter with a stub `gi` whose typelibs are absent when named in FAKE_GI_MISSING."""
+    def test_the_gi_check_runs_under_python_bin_and_needs_only_gio_and_glib(self) -> None:
         stub = self.root / "stub-gi"
-        (stub / "gi").mkdir(parents=True, exist_ok=True)
-        (stub / "gi/__init__.py").write_text(
-            "import os\n"
-            "def require_version(namespace, version):\n"
-            "    if namespace in os.environ.get('FAKE_GI_MISSING', '').split():\n"
-            "        raise ValueError('Namespace %s not available' % namespace)\n")
-        return self.adapter(PYTHON_BIN=sys.executable, PYTHONPATH=str(stub), **overrides)
+        (stub / "gi").mkdir(parents=True)
+        (stub / "gi/__init__.py").write_text("")
+        (stub / "gi/repository.py").write_text("Gio = GLib = None\n")
+        self.assertEqual(self.adapter(PYTHON_BIN=sys.executable, PYTHONPATH=str(stub)).missing_packages(), [])
 
-    def test_gi_present_with_every_typelib_reports_nothing(self) -> None:
-        self.assertEqual(self.gi_stub().missing_packages(), [])
-
-    def test_only_the_missing_gi_typelib_package_is_listed(self) -> None:
-        self.assertEqual(self.gi_stub(FAKE_GI_MISSING="GtkLayerShell").missing_packages(), ["gtk-layer-shell"])
-        self.assertEqual(self.gi_stub(FAKE_GI_MISSING="Gtk").missing_packages(), ["gtk3"])
-        self.assertEqual(self.gi_stub(FAKE_GI_MISSING="Gtk GtkLayerShell").missing_packages(),
-                         ["gtk3", "gtk-layer-shell"])
-
-    def test_absent_gi_module_lists_the_whole_bundle(self) -> None:
-        self.assertEqual(self.adapter(PYTHON_BIN=sys.executable).missing_packages(),
-                         ["python-gobject", "gtk3", "gtk-layer-shell"])
-
-    def test_gi_import_uses_python_bin_and_requires_both_typelibs(self) -> None:
-        self.tool("recording-python", (
-            "import os, sys\n"
-            "open(os.environ['FAKE_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-            "sys.exit(1)\n"), "PYTHON_BIN")
-        self.assertEqual(self.adapter().missing_packages(), ["python-gobject", "gtk3", "gtk-layer-shell"])
-        call = "\n".join(self.calls())
-        self.assertTrue(call.startswith("-c "), call)
-        for fragment in ("import gi", "require_version", "'Gtk'", "'3.0'", "'GtkLayerShell'", "'0.1'"):
-            self.assertIn(fragment, call)
-
-    def test_missing_python_binary_counts_as_failing_import(self) -> None:
-        self.assertEqual(self.adapter(PYTHON_BIN=str(self.root / "absent-python")).missing_packages(),
-                         ["python-gobject", "gtk3", "gtk-layer-shell"])
+    def test_an_interpreter_without_gi_needs_pygobject(self) -> None:
+        stub = self.root / "no-gi"
+        (stub / "gi").mkdir(parents=True)
+        (stub / "gi/__init__.py").write_text("raise ImportError('no PyGObject')\n")
+        for python in (sys.executable, str(self.root / "absent-python")):
+            with self.subTest(python=python):
+                self.assertEqual(self.adapter(PYTHON_BIN=python, PYTHONPATH=str(stub)).missing_packages(),
+                                 ["python-gobject"])
 
 
 class AdapterSurfaceTests(PlatformCase):

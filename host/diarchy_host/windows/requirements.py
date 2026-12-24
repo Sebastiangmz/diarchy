@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import os
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from diarchy_host import gpu, power
-from diarchy_host.common import AgentError, home, hyprland_instance, resolve_bin, run
+from diarchy_host.common import AgentError, home, hyprland_instance
+from diarchy_host.platform import missing_build_packages
 from diarchy_host.windows import media
 
 # Arch packages by the command they bring, and by the pkg-config module that `window-engine/build` links.
@@ -21,17 +21,6 @@ _MODULES = {
 def build_failure_path() -> Path:
     """Where `install-windows.sh` leaves the end of a build that failed."""
     return home() / ".local/share/diarchy/window-engine.failed"
-
-
-def missing_packages() -> list[str]:
-    missing = [package for command, package in _COMMANDS.items() if shutil.which(command) is None]
-    pkg_config = shutil.which(resolve_bin("PKG_CONFIG_BIN", "pkg-config"))
-    if pkg_config is None:
-        missing.append("pkgconf")
-    else:
-        missing += [package for module, package in _MODULES.items()
-                    if run([pkg_config, "--exists", module]).returncode != 0]
-    return list(dict.fromkeys(missing))
 
 
 def card_problem() -> str | None:
@@ -71,7 +60,7 @@ def check() -> Check:
     found = Check(all(os.access(programs / name, os.X_OK)
                       for name in ("diarchy-windows", "diarchy-window-engine")))
     try:
-        found.missing = missing_packages()
+        found.missing = missing_build_packages(_COMMANDS, _MODULES)
         found.card_problem = card_problem()
     except (AgentError, OSError) as error:
         found.failure = f"The host could not be checked: {error}"
