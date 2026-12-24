@@ -130,8 +130,8 @@ listeners cost nothing at rest.
 1. While a file is dragged on the Mac (the drag pasteboard changed since the press and has file addresses), a panel lies on the edge: the
    whole side of the outermost screen, 8 points wide. A soft band in the accent colour shows that the edge takes files.
 2. The drag enters the panel. Carry is possible when KVM is on, the channel is up and the helper may control the Mac. Then: post
-   `leftMouseUp`, take the files from the drop, send `O` with mode 0 and the picture, and cross. Otherwise the panel waits for the real
-   release and sends `O` with mode 1.
+   `leftMouseUp`, take the files from the drop, send `B` 1, `O` with mode 0 and the picture, and cross. From then on the hand holds the
+   button on the Host, and its release is `B` 0. Otherwise the panel waits for the real release and sends `O` with mode 1.
 3. The Host starts its drag: `text/uri-list` with addresses in the mount (section 7.2), copy only, and the picture.
 4. The hand lets go. The program under the pointer takes the files: `R` 0. Nothing there takes files: `R` 1, and nothing is kept.
 5. `B` 0 came before the drag began, or within 150 ms after it and nothing took the files: the user let go at the edge. They go to
@@ -162,6 +162,8 @@ listeners cost nothing at rest.
 Someone who pushes a file against the edge by accident must be able to take it back. A drag that Diarchy started carries a private type
 with the number of its transfer. When it reaches the edge of the sink, the sink ends it, sends `V` and crosses back as above. The source
 starts a drag with the original files, as if they had never left, and the copy is thrown away.
+
+Such a drag begins on the edge itself. So an edge takes a drag of Diarchy's own only after that drag has been away from it.
 
 ## 7. On the Host
 
