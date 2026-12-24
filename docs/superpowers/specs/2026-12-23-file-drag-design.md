@@ -41,19 +41,25 @@ synthetic (events posted where hardware events enter); 9 of 9 repeats passed, bo
   session events does: Lan Mouse lets nothing through while the hand is on the Host.
 - Finder takes a file promise, also for a folder and for a file that arrives seconds later, and adds " 2" to a name that exists. Brave
   ignores promises and reads the address, so there the file must be complete.
+- macOS gives another program only the addresses of files that exist when the drag begins. So a program that reads addresses refuses a
+  file that is still arriving, as if it took no files at all.
 - Folio gives up when the list of addresses takes more than 1 s. A FUSE file that has its final size, and whose reads wait for the
   bytes, works in Folio and in Chromium (40 MB at 10 MB/s, content compared).
 - Folio moves a file on the same file system even when only a copy is offered. So the Host's programs never see an original.
 - Lan Mouse's strip covers the last pixel of the Host's edge. A surface above it stops the pointer from crossing.
 - The Host's own mouse never crosses. No carry starts with it.
 
-### To prove before the rest is built on it
+### With a physical hand
 
-1. The same with a physical hand. After a posted `leftMouseUp` the real button is still down.
-2. A listener at the start of the hardware events sees the hand while Lan Mouse holds it (section 6.1).
-3. Reading a file of `~/Documents` after the drop, for as long as the transfer takes, without a question from macOS.
+Measured on 2026-12-24 with the user's own mouse, one file in each direction:
 
-If 1 fails in one direction, that direction keeps "left at the edge".
+- The real button is still down after a posted `leftMouseUp`, and both directions carry to the drop.
+- A listener at the start of the hardware events sees the hand while Lan Mouse holds it (section 6.1).
+- The hand goes on after the posted `leftMouseUp`: 4 ms later the program that had the drag got a `leftMouseDragged` and began a second
+  one. Nothing would end that one, because the real release goes to the Host. So the takeover must not let it begin.
+- A panel that is put under a moving pointer can miss it. The press needs several tries that follow the pointer.
+
+Still to prove: reading a file of `~/Documents` after the drop, for as long as the transfer takes, without a question from macOS.
 
 ## 4. Processes and the channel
 
@@ -105,7 +111,8 @@ executable), u64 size, i64 modification time in nanoseconds, u16 length of the n
 
 Rules:
 
-- **The list first.** `O` is sent at once with what a look at each item gives. Then `E` and `Y`, while data already flows.
+- **The list first.** `O` is sent at once with what a look at each item gives. Then `E` and `Y`. Data may flow
+  before the list is complete: the Host does so, the Mac reads all folders first.
 - Data of a file comes in order, and files one after the other.
 - **Order.** `D` and `F` wait behind all other messages, and keep their order among themselves: an `F` that overtook its data would
   call half a file complete. So an entry is always listed before its data comes. An `X` throws away what of its transfer still waits.
@@ -156,8 +163,9 @@ listeners cost nothing at rest.
 6. The hand lets go.
    - Finder asks for the promise: it gets a copy of the item as soon as that is complete.
    - Another program took the address, and the item was complete: done.
-   - It took the address and the item was not complete: the item goes to `~/Drop/from-host` when it is, and a notice says so.
-   - Nobody took it: `R` 1, and nothing is kept.
+   - Nobody took it, and an item was not complete when the drag began: a program that reads addresses could not take it (section 3). So
+     everything goes to `~/Drop/from-host` when it is complete, `R` 2, and a notice says so.
+   - Nobody took it and all was complete, or Escape ended the drag: `R` 1, and nothing is kept.
 7. The real button came up before the drag began: mode 1.
 
 ### 6.4 Back again
