@@ -59,7 +59,7 @@ Measured on 2026-12-24 with the user's own mouse, one file in each direction:
   one. Nothing would end that one, because the real release goes to the Host. So the takeover must not let it begin.
 - A panel that is put under a moving pointer can miss it. The press needs several tries that follow the pointer.
 
-Still to prove: reading a file of `~/Documents` after the drop, for as long as the transfer takes, without a question from macOS.
+Measured with the installed app: 1 GB from `~/Documents` was read for 46 s after the drop, without a question from macOS.
 
 ## 4. Processes and the channel
 
@@ -166,6 +166,8 @@ listeners cost nothing at rest.
    - Nobody took it, and an item was not complete when the drag began: a program that reads addresses could not take it (section 3). So
      everything goes to `~/Drop/from-host` when it is complete, `R` 2, and a notice says so.
    - Nobody took it and the drag had begun less than 1 s before: the user let go at the edge. They go to `~/Drop/from-host`, `R` 2.
+     Until the pointer has been 24 pixels away from the edge, the panel of step 5 stays under it and takes nothing: a window that
+     happens to lie at the edge, such as a terminal, would take the files without a sign.
    - Nobody took it later than that and all was complete, or Escape ended the drag: `R` 1, and nothing is kept.
 7. The real button came up before the drag began: mode 1.
 

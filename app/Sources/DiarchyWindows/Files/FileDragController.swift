@@ -367,6 +367,7 @@ final class FileDragController {
         listener?.letDrags()
         let drag = ArrivalDrag(stream: stream, items: items, pointer: pointer)
         drag.onPrepare = { [weak self] in
+            self?.edgeArmed = false
             guard let files = self?.arrivals[stream]?.files else { return }
             self?.arrivals[stream]?.addressed = Set(files.items.indices.filter { files.isComplete(item: $0) })
         }
@@ -374,7 +375,6 @@ final class FileDragController {
             guard let self else { return }
             endNow()
             arrivalDragBegan = .now
-            edgeArmed = false
             if lacksAddresses(stream) == false { feed(.arrivalComplete(stream: stream)) }
             feed(.macDrag(began: true, own: stream))
         }
@@ -397,6 +397,7 @@ final class FileDragController {
             !frame.insetBy(dx: -Self.away, dy: -Self.away).contains(point)
         else { return }
         edgeArmed = true
+        arrivalDrag?.uncover()
         screensChanged()
     }
 

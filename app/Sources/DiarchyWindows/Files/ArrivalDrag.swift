@@ -67,6 +67,10 @@ final class ArrivalDrag: NSObject, NSDraggingSource {
         starting = Task { [weak self] in await self?.pressOnThePanel() }
     }
 
+    /// From now on the programs under the pointer get the drag. Until then the panel, which takes nothing, is in their
+    /// way: files let go at the edge are not meant for the window that happens to lie there.
+    func uncover() { panel?.orderOut(nil) }
+
     /// Before the session began: nothing was dragged, and the press is taken back.
     func cancel() {
         guard !began else { return }
@@ -151,14 +155,12 @@ final class ArrivalDrag: NSObject, NSDraggingSource {
 
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
-    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
-        // The panel would be in the way of a drop where the drag began.
-        panel?.orderOut(nil)
-    }
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) { onMoved(screenPoint) }
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) { onMoved(screenPoint) }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        panel?.orderOut(nil)
         panel = nil
         onEnded(!operation.isEmpty)
     }
