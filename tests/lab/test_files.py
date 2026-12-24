@@ -300,7 +300,10 @@ class Service:
         with open(self.errors, "w") as errors:
             self.process = subprocess.Popen([PROGRAM, "daemon"], env=environment, stderr=errors)
         eventually(lambda: self.socket.exists() or self.process.poll() is not None, what="the service")
-        assert self.process.poll() is None, self.errors.read_text()
+        if self.process.poll() is not None:
+            said = self.errors.read_text()
+            shutil.rmtree(self.home, ignore_errors=True)
+            raise AssertionError(f"the service did not start: {said}")
 
     def told(self) -> str:
         return self.notices.read_text() if self.notices.exists() else ""
