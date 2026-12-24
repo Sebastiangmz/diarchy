@@ -6,9 +6,11 @@ Needs Linux with a C compiler, fuse3 and `fusermount3`; no lab. On the host:
 
 The behaviour tests run a build with the address and undefined-behaviour sanitizers.
 """
+import collections
 import errno
 import os
 import queue
+import socket
 import shutil
 import struct
 import subprocess
@@ -21,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ROOT / "host" / "files"
-PARTS = ("names", "store", "mount")
+PARTS = ("names", "store", "mount", "reader")
 SANITIZE = ("-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 HEADER = struct.Struct(">IBI")
 RECORD = struct.Struct(">IIBBQqH")
@@ -50,9 +52,9 @@ class Harness:
         ignored.write_text("leak:libfuse3.so\n")
         self.process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         env={**os.environ, "HOME": str(home), "LSAN_OPTIONS": f"suppressions={ignored}:print_suppressions=0"})
-        self.replies = queue.Queue()
-        self.frames = []
-        self.arrived = threading.Condition()
+        self.replies = collections.defaultdict(queue.Queue)  # of each stream
+        self.frames = queue.Queue()  # what `wire_send` got
+        self.sending = threading.Lock()
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         assert self.reply() == "ready"
@@ -63,22 +65,21 @@ class Harness:
             size, kind, number = HEADER.unpack(header)
             payload = stream.read(size)
             if chr(kind) == "=":
-                self.replies.put(payload.decode("utf-8", "surrogateescape"))
+                self.replies[number].put(payload.decode("utf-8", "surrogateescape"))
             else:
-                with self.arrived:
-                    self.frames.append((chr(kind), number, payload))
-                    self.arrived.notify_all()
+                self.frames.put((chr(kind), number, payload))
 
     def send(self, kind: str, stream: int = 0, payload: bytes = b"") -> None:
-        self.process.stdin.write(HEADER.pack(len(payload), ord(kind), stream) + payload)
-        self.process.stdin.flush()
+        with self.sending:
+            self.process.stdin.write(HEADER.pack(len(payload), ord(kind), stream) + payload)
+            self.process.stdin.flush()
 
-    def reply(self, timeout: float = 20) -> str:
-        return self.replies.get(timeout=timeout)
+    def reply(self, stream: int = 0, timeout: float = 20) -> str:
+        return self.replies[stream].get(timeout=timeout)
 
     def ask(self, command: str, data: bytes = b"", stream: int = 0) -> str:
         self.send("?", stream, command.encode() + b"\0" + data)
-        return self.reply()
+        return self.reply(stream)
 
     def close(self) -> None:
         self.process.stdin.close()
@@ -185,7 +186,7 @@ class Transfer:
 
     def message(self, kind: str, payload: bytes) -> str:
         self.harness.send(kind, self.stream, payload)
-        return self.harness.reply()
+        return self.harness.reply(self.stream)
 
     def entries(self, *records: bytes) -> str:
         return self.message("E", b"".join(records))
@@ -616,6 +617,284 @@ class DropTest(HarnessTest):
                 self.assertEqual(os.listdir(self.drop), [])
                 self.assertRegex(transfer.ask("to_drop"), "^err .+")
                 transfer.expect(transfer.ask("discard"))
+
+
+def records(payload: bytes) -> list:
+    found = []
+    while payload:
+        number, folder, kind, flags, size, modified, length = RECORD.unpack_from(payload)
+        name = payload[RECORD.size:RECORD.size + length]
+        found.append((number, folder, kind == 1, flags == 1, size, modified, name))
+        payload = payload[RECORD.size + length:]
+    return found
+
+
+class Sent:
+    """One transfer to the Mac, as the Mac takes it. Without `keep` the bytes are counted and thrown away."""
+
+    def __init__(self, harness: Harness, uris: list, carry: bool = True, stream: int = 2, keep: bool = True) -> None:
+        self.harness, self.stream, self.keep = harness, stream, keep
+        self.list = "".join(f"{uri}\r\n" for uri in uris).encode()
+        self.answer = harness.ask("send", bytes([carry]) + self.list, stream)
+        self.entries, self.paths, self.data, self.sizes, self.ends = {}, {}, {}, {}, {}
+        self.listed, self.taken, self.confirmed = None, 0, 0
+
+    def add(self, found: list) -> None:
+        for number, folder, is_folder, executable, size, modified, name in found:
+            assert number == len(self.entries) + 1 and (not folder or self.entries[folder][0]), "a folder comes first"
+            self.entries[number] = (is_folder, executable, size, modified)
+            self.paths[number] = self.paths[folder] + "/" + name.decode() if folder else name.decode()
+            self.data[number], self.sizes[number] = bytearray(), 0
+
+    def next(self, timeout: float = 20) -> str:
+        """Takes the next message in, and returns its type."""
+        kind, stream, payload = self.harness.frames.get(timeout=timeout)
+        assert stream == self.stream
+        if kind == "O":
+            self.mode = payload[0]
+            self.add(records(payload[1:]))
+        elif kind == "E":
+            assert self.listed is None
+            self.add(records(payload))
+        elif kind == "Y":
+            self.listed = struct.unpack(">IQI", payload)
+        elif kind == "D":
+            number, offset = struct.unpack_from(">IQ", payload)
+            assert offset == self.sizes[number] and number not in self.ends and len(payload) - 12 <= 65536
+            self.sizes[number] += len(payload) - 12
+            if self.keep:
+                self.data[number] += payload[12:]
+            self.taken += len(payload) - 12
+        else:
+            number, complete = struct.unpack(">IB", payload)
+            assert kind == "F" and number not in self.ends
+            self.ends[number] = complete
+        return kind
+
+    def arrived(self, bytes_taken: int = None) -> bool:
+        self.confirmed = self.taken if bytes_taken is None else bytes_taken
+        self.harness.send("A", self.stream, struct.pack(">Q", self.confirmed))
+        return self.harness.reply(self.stream) == "1"
+
+    def complete(self) -> bool:
+        return self.listed is not None and all(number in self.ends for number, entry in self.entries.items() if not entry[0])
+
+    def receive(self) -> None:
+        """Takes everything, confirming as the Mac does."""
+        while not self.complete():
+            self.next()
+            if self.taken - self.confirmed >= 256 << 10:
+                self.arrived()
+
+    def files(self) -> dict:
+        return {self.paths[n]: bytes(self.data[n]) for n, entry in self.entries.items() if not entry[0]}
+
+
+class SendingTest(HarnessTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.home / "source"
+        self.source.mkdir()
+
+    def write(self, name: str, content: bytes, mode: int = 0o644) -> Path:
+        path = self.source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(mode)
+        os.utime(path, ns=(MODIFIED, MODIFIED))
+        return path
+
+    def uri(self, path: Path) -> str:
+        return self.harness.ask("uri", os.fsencode(path))
+
+    def nothing_more(self, seconds: float = 0.3) -> None:
+        with self.assertRaises(queue.Empty):
+            self.harness.frames.get(timeout=seconds)
+
+    def test_a_tree_arrives_as_it_is(self) -> None:
+        names = ["Año #1 100%.txt", "An\u0303o.txt", "-dash", "n" * 255, "sub/deep/big.bin", "sub/empty"]
+        contents = {name: pattern(150_000 if "big" in name else 0 if "empty" in name else 40, i)
+                    for i, name in enumerate(names)}
+        for name, content in contents.items():
+            self.write("tree/" + name, content)
+        self.write("tree/run.sh", b"#!/bin/sh\n", 0o700)
+        contents["run.sh"] = b"#!/bin/sh\n"
+        (self.source / "tree" / "nothing").mkdir()
+        lone = self.write(" lone file ", b"alone")
+        sent = Sent(self.harness, [self.uri(self.source / "tree") + "/", self.uri(lone)], carry=False)
+        self.assertEqual(sent.answer, "ok")
+        sent.receive()
+        self.assertEqual(sent.mode, 1)
+        self.assertEqual(sent.files(), {" lone file ": b"alone", **{"tree/" + n: c for n, c in contents.items()}})
+        folders = {sent.paths[n] for n, entry in sent.entries.items() if entry[0]}
+        self.assertEqual(folders, {"tree", "tree/sub", "tree/sub/deep", "tree/nothing"})
+        for number, (is_folder, executable, size, modified) in sent.entries.items():
+            path = sent.paths[number]
+            if not is_folder:
+                content = sent.files()[path]
+                self.assertEqual((sent.ends[number], size, modified), (1, len(content), MODIFIED), path)
+                self.assertEqual(executable, path == "tree/run.sh", path)
+        self.assertEqual(sent.listed, (len(sent.entries), sum(map(len, sent.files().values())), 0))
+        self.assertTrue(sent.arrived())
+        self.assertEqual(self.harness.ask("originals", stream=2).encode(), sent.list)
+
+    def test_links_and_what_is_not_a_file_are_left_out(self) -> None:
+        self.write("folder/kept", b"k")
+        folder = self.source / "folder"
+        (folder / "link").symlink_to(self.write("outside", b"o"))
+        (folder / "folder link").symlink_to(self.source)
+        os.mkfifo(folder / "fifo")
+        with socket.socket(socket.AF_UNIX) as server:
+            os.chdir(folder)  # a socket's path is short
+            try:
+                server.bind("socket")
+            finally:
+                os.chdir(ROOT)
+        Path(os.fsdecode(os.fsencode(folder) + b"/not \xff text")).write_bytes(b"")
+        (self.source / "item link").symlink_to(folder)
+        items = [self.uri(folder), self.uri(self.source / "item link"), self.uri(self.source / "gone"),
+                 "sftp://example.org/a", "file:///dev/null", "file:///"]
+        sent = Sent(self.harness, ["# a comment", *items])
+        sent.receive()
+        self.assertEqual(sent.files(), {"folder/kept": b"k"})
+        self.assertEqual(len(sent.entries), 2)
+        self.assertEqual(sent.listed, (2, 1, 5 + 5))
+        only_links = Sent(self.harness, items[1:], stream=3)
+        self.assertRegex(only_links.answer, "^err .+")
+        self.nothing_more()
+
+    def test_the_offer_is_there_at_once(self) -> None:
+        uris = [self.uri(self.write(f"f{i}", b"x")) for i in range(100)]
+        started = time.monotonic()
+        sent = Sent(self.harness, uris)
+        self.assertEqual(sent.next(), "O")
+        self.assertLess(time.monotonic() - started, 0.05)
+        sent.receive()
+        self.assertEqual(len(sent.files()), 100)
+
+    def test_no_more_than_the_window_is_on_the_way(self) -> None:
+        content = pattern(5 << 20, 2)
+        sent = Sent(self.harness, [self.uri(self.write("big", content)), self.uri(self.write("after", b"z"))])
+        while sent.taken < 2 << 20:
+            sent.next()
+        self.nothing_more()
+        self.assertEqual(sent.taken, 2 << 20)
+        self.assertFalse(sent.arrived(1 << 20))
+        while sent.taken < 3 << 20:
+            sent.next()
+        self.nothing_more()
+        self.assertFalse(sent.arrived())
+        sent.receive()
+        self.assertEqual(sent.files(), {"big": content, "after": b"z"})
+        self.assertFalse(sent.arrived(sent.taken - 1))
+        self.assertTrue(sent.arrived())
+        self.assertTrue(sent.arrived(), "it stays until it is freed")
+        self.assertEqual(self.harness.ask("originals", stream=2).encode(), sent.list)
+
+    def test_the_end_is_known_only_once_everything_is_queued(self) -> None:
+        (self.source / "empty folder").mkdir()
+        folders = Sent(self.harness, [self.uri(self.source / "empty folder")])
+        while folders.listed is None:
+            folders.next()
+        self.assertTrue(folders.arrived(0))
+
+        big = Sent(self.harness, [self.uri(self.write("big", bytes(3 << 20)))], stream=3)
+        while big.taken < 2 << 20:
+            big.next()
+        self.assertFalse(big.arrived(), "all that was sent is there, but not all of the file")
+        big.receive()
+        self.assertTrue(big.arrived())
+
+    def test_a_file_that_changes_is_not_complete(self) -> None:
+        content = bytes(3 << 20)
+        for change in ("grows", "shrinks"):
+            with self.subTest(change):
+                first, second = self.write("first", content), self.write("second", b"later")
+                sent = Sent(self.harness, [self.uri(first), self.uri(second)], stream=2 if change == "grows" else 4)
+                while sent.taken < 2 << 20:
+                    sent.next()
+                if change == "grows":
+                    with open(first, "ab") as file:
+                        file.write(b"more")
+                else:
+                    os.truncate(first, 1 << 20)
+                second.write_bytes(b"other")
+                sent.arrived()
+                sent.receive()
+                self.assertEqual(sent.ends, {1: 0, 2: 0})
+                self.assertEqual(sent.data[2], b"", "a file that changed before its turn is not read")
+                self.assertEqual(sent.taken, 3 << 20 if change == "grows" else 2 << 20)
+                self.assertGreater(sent.listed[1], 0)
+                self.assertTrue(sent.arrived(), "what was sent is what counts")
+
+    def test_a_free_does_not_wait_for_a_read(self) -> None:
+        arriving = Transfer(self.harness, [record(1, 0, b"slow", size=100_000)])
+        [path] = arriving.paths()
+        sent = Sent(self.harness, [self.uri(path)])  # reading it waits for bytes that are not there
+        while sent.listed is None:
+            sent.next()
+        self.nothing_more()
+        self.assertLess(int(self.harness.ask("unsend", stream=2)), 100)
+        arriving.file(1, bytes(100_000))
+        self.nothing_more()
+
+    def test_too_much_is_refused(self) -> None:
+        uri = self.uri(self.write("a", b"a"))
+        self.assertRegex(Sent(self.harness, [uri] * 1001).answer, "^err .*1000")
+        many = self.source / "many"
+        many.mkdir()
+        for i in range(100_001):
+            os.close(os.open(many / str(i), os.O_CREAT, 0o644))
+        sent = Sent(self.harness, [self.uri(many)])
+        while len(sent.entries) <= 100_000:
+            sent.next()
+        self.assertEqual(len(sent.entries), 100_001)
+        self.nothing_more()
+        self.assertFalse(sent.arrived())
+
+
+class BothDirectionsTest(unittest.TestCase):
+    """2 GB to the host and 2 GB to the Mac at once, in a build without sanitizers, which take memory of their own."""
+
+    SIZE = 2 << 30
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("fusermount3"), "needs Linux and FUSE")
+    def test_two_gigabytes_each_way_in_less_than_50_megabytes(self) -> None:
+        work = Path(tempfile.mkdtemp(prefix="files-store-", dir=ROOT))
+        self.addCleanup(shutil.rmtree, work)
+        build(work / "harness", ("-O2",))
+        harness = Harness(work / "harness", work)
+        self.addCleanup(harness.close)
+        outgoing = work / "outgoing"
+        with open(outgoing, "wb") as file:
+            file.truncate(self.SIZE)
+
+        started = time.monotonic()
+        arriving = Transfer(harness, [record(1, 0, b"incoming", size=self.SIZE)])
+        arriving.expect(arriving.listed())
+        [path] = arriving.paths()
+        reading = subprocess.Popen(["cmp", "-n", str(self.SIZE), str(path), "/dev/zero"])
+        self.addCleanup(reading.kill)
+        piece = bytes(65536)
+
+        def push() -> None:
+            for offset in range(0, self.SIZE, len(piece)):
+                arriving.expect(arriving.data(1, offset, piece))
+            arriving.expect(arriving.end(1))
+
+        pushing = threading.Thread(target=push, daemon=True)
+        pushing.start()
+        sent = Sent(harness, [harness.ask("uri", os.fsencode(outgoing))], keep=False)
+        sent.receive()
+        self.assertEqual((sent.ends, sent.taken), ({1: 1}, self.SIZE))
+        self.assertTrue(sent.arrived())
+        pushing.join(120)
+        self.assertEqual(reading.wait(timeout=120), 0)
+        status = Path(f"/proc/{harness.process.pid}/status").read_text()
+        [peak] = [int(line.split()[1]) for line in status.splitlines() if line.startswith("VmHWM:")]
+        print(f"\n  2 GB each way in {time.monotonic() - started:.1f} s, peak resident memory {peak / 1024:.1f} MB",
+              file=sys.stderr)
+        self.assertLess(peak, 50 * 1024)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// Drives names.c, store.c and mount.c of host/files without Wayland, for test_files_store.py. Frames of the files channel go in on stdin and
+// Drives names.c, store.c, mount.c and reader.c of host/files without Wayland, for test_files_store.py. Frames of the files channel go in on stdin and
 // out on stdout; a frame of type `?` is a command (its name, a zero byte, its arguments) and one of type `=` answers it.
 #include "internal.h"
 
@@ -15,6 +15,7 @@
 enum { HEADER = 9, STREAMS = 64 };
 
 static struct arrival *arrivals[STREAMS];
+static struct sending *sendings[STREAMS];
 static pthread_mutex_t output = PTHREAD_MUTEX_INITIALIZER;
 static struct timer *timers;
 
@@ -172,6 +173,16 @@ static void command(uint32_t stream, const char *name, const uint8_t *data, size
         reply(stream, "%s", arrival_uris(arrivals[stream]));
     } else if (!strcmp(name, "timers")) {
         fire_timers(stream);
+    } else if (!strcmp(name, "send")) {
+        const char *reason = NULL;
+        sendings[stream] = sending_new(stream, text + 1, size - 1, text[0], &reason);
+        reply(stream, sendings[stream] ? "ok" : "err %s", reason);
+    } else if (!strcmp(name, "originals")) {
+        reply(stream, "%s", sending_uris(sendings[stream]));
+    } else if (!strcmp(name, "unsend")) {
+        int64_t started = now_ms();
+        sending_free(sendings[stream]);
+        reply(stream, "%lld", (long long)(now_ms() - started));
     } else if (!strcmp(name, "stop")) {
         store_stop();
         reply(stream, "ok");
@@ -187,6 +198,10 @@ static void channel(const struct message *message) {
     const char *reason = NULL;
     bool taken;
     if (message->stream >= STREAMS) die("a bad stream");
+    if (message->type == 'A') {
+        reply(message->stream, "%d", sending_arrived(sendings[message->stream], get_u64(message->data)));
+        return;
+    }
     if (message->type == 'O') {
         arrivals[message->stream] = arrival_new(message, message->size && message->data[0] == 1, &reason);
         taken = arrivals[message->stream];
