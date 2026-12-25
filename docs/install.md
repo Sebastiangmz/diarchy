@@ -18,7 +18,7 @@ prints the command and you run it ([ADR 0002](adr/0002-no-sudo-required-actions.
 
    ```sh
    cd ~/Downloads
-   gh release download v0.1.0-beta.1 --repo Sebastiangmz/diarchy --pattern 'Diarchy-*.zip' --pattern SHA256SUMS
+   gh release download v0.4.0-beta.1 --repo Sebastiangmz/diarchy --pattern 'Diarchy-*.zip' --pattern SHA256SUMS
    ```
 
 2. Check the SHA-256 sum. Run it in the folder that holds both files. Each line must say `OK`.
@@ -29,7 +29,7 @@ prints the command and you run it ([ADR 0002](adr/0002-no-sudo-required-actions.
 
    If a line says `FAILED`, delete the files and download them again. Do not open the app.
 
-3. Open the zip in Finder. Double-click `Diarchy-v0.1.0-beta.1.zip`. Then drag `Diarchy.app` to the Applications folder in Finder.
+3. Open the zip in Finder. Double-click `Diarchy-v0.4.0-beta.1.zip`. Then drag `Diarchy.app` to the Applications folder in Finder.
 
 4. Open `Diarchy.app` the first time. macOS blocks it because it is not notarized. Do these steps:
    1. Open System Settings, then Privacy & Security.

@@ -7,7 +7,7 @@ You pick one mode from the menu bar: share your Mac keyboard and mouse with the 
 your Mac. Clipboard and file transfer work between both machines in every mode, also in Off. Single windows pass
 from one machine to the other.
 
-Status: public beta (0.1.0-beta.1)
+Status: public beta (0.4.0-beta.1)
 
 https://github.com/user-attachments/assets/13ec6116-87d8-4d8c-829c-4990e3447503
 
