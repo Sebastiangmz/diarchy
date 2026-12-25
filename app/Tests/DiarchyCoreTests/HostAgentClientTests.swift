@@ -171,7 +171,9 @@ import Testing
                 == ProbeResult.Components.LanMouse(
                     installed: true, version: "0.11.0", serviceActive: true, listeningUdp: true))
         #expect(probe.components.clipboard.installed)
-        #expect(probe.components.filePortal == ProbeResult.Components.Portal(installed: true, serviceActive: true))
+        #expect(
+            probe.components.files
+                == ProbeResult.Components.Files(installed: true, serviceActive: true, available: true, reasons: []))
         #expect(probe.components.sunshine == ProbeResult.Components.Sunshine(installed: false, serviceActive: false))
         #expect(probe.kvm.hostFingerprint == Fixtures.fingerprintAA)
         #expect(probe.kvm.authorizedFingerprints == [Fixtures.fingerprintBB])
@@ -182,6 +184,14 @@ import Testing
         #expect(action.severity == .required)
         #expect(action.command == "sudo pacman -S --needed wl-clipboard rsync")
         #expect(probe.rawJSON == Fixtures.probeFull)
+    }
+
+    @Test func theActionsOfWindowsAndOfFilesAreNotAMatterOfStreaming() async throws {
+        let ids = ["install-packages", "windows-packages", "files-packages", "files-build", "uinput-access"]
+        let actions = ids.map { #"{"id":"\#($0)","severity":"recommended","title":"t","reason":"r","command":"c"}"# }
+        let (client, _) = fixture(Fixtures.probe(actions: actions))
+        let probe = try await client.probe(controllerIP: nil, streaming: true)
+        #expect(probe.streamingActions.map(\.id) == ["install-packages", "uinput-access"])
     }
 
     @Test func unsupportedProbeDecodesNullableFieldsAsNil() async throws {

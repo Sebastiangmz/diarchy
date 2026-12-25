@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import os
-import socket
 import stat
-import struct
 import subprocess
 import sys
-import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -18,7 +14,6 @@ from tests.clipboard_fakes import WAIT, Peer, WaylandSession, alive, frame, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = ROOT / "host" / "diarchy-clipboard-remote"
-PORTAL = ROOT / "host" / "diarchy-file-portal-remote"
 
 
 class TakeoverCase(unittest.TestCase):
@@ -132,53 +127,6 @@ class ClipboardTakeoverTests(TakeoverCase):
         peer.process.wait()
         self.session.copy_text(b"after the crash")
         wait_until(lambda: not alive(watcher), "the watcher still reads every selection")
-
-
-def read_record(stream) -> dict:
-    header = stream.read(4)
-    return json.loads(stream.read(struct.unpack("!I", header)[0]))
-
-
-class PortalTakeoverTests(TakeoverCase):
-    NAME = "diarchy-file-portal-remote"
-
-    def start(self) -> subprocess.Popen:
-        return self.spawn(
-            [sys.executable, str(PORTAL)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-
-    def connect(self) -> subprocess.Popen:
-        process = self.start()
-        self.assertEqual(read_record(process.stdout), {"type": "session", "status": "ready"})
-        return process
-
-    def test_a_new_session_ends_the_older_one_and_takes_the_drops(self) -> None:
-        self.session.env["HOME"] = str(self.session.root)
-        old = self.connect()
-        new = self.connect()
-        self.assertEqual(self.wait_exit(old), 0)
-        self.assertEqual(self.recorded(self.NAME), new.pid)
-        self.assertEqual(stat.S_IMODE(self.record(self.NAME).stat().st_mode), 0o600)
-        source = self.session.root / "item.txt"
-        source.write_text("x")
-        payload = json.dumps({"type": "stage", "paths": [str(source)]}).encode()
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(WAIT)
-            connection.connect(str(self.session.root / "diarchy-file-portal.sock"))
-            connection.sendall(struct.pack("!I", len(payload)) + payload)
-            self.assertEqual(read_record(connection.makefile("rb"))["type"], "queued")
-        self.assertEqual(read_record(new.stdout)["name"], "item.txt")
-
-    def test_two_sessions_that_start_together_leave_exactly_one(self) -> None:
-        for _ in range(3):
-            pair = [self.start(), self.start()]
-            wait_until(lambda: any(process.poll() is not None for process in pair), "both stayed")
-            running = [process for process in pair if process.poll() is None]
-            self.assertEqual(len(running), 1)
-            # The survivor records itself after the other one is gone.
-            wait_until(lambda: self.recorded(self.NAME) == running[0].pid, "the survivor is not recorded")
-            running[0].stdin.close()
-            self.wait_exit(running[0])
 
 
 if __name__ == "__main__":

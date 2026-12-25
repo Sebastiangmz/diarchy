@@ -26,14 +26,17 @@ HOST_DOCTOR = HOST / "diarchy-file-transfer-host-doctor"
 APPLESCRIPT = CLIENT / "Diarchy Drop.applescript"
 DROP_BUNDLE_ID = "dev.sebastiangmz.diarchy-drop"
 FILE_PORTAL_BUNDLE_ID = "dev.sebastiangmz.diarchy-file-portal"
-FILE_PORTAL_SWIFT = CLIENT / "Diarchy File Portal.swift"
-FILE_PORTAL_STAGING_SWIFT = CLIENT / "File Portal Staging.swift"
-FILE_PORTAL_RECEIVER = CLIENT / "diarchy-file-portal-receiver"
-FILE_PORTAL_SENDER = CLIENT / "diarchy-file-portal-send"
-HOST_FILE_PORTAL = HOST / "diarchy-file-portal"
-HOST_FILE_PORTAL_REMOTE = HOST / "diarchy-file-portal-remote"
-HOST_FILE_PORTAL_INGEST = HOST / "diarchy-file-portal-ingest"
-HOST_FILE_PORTAL_UNIT = HOST / "systemd" / "diarchy-file-portal.service"
+HOST_FILES_UNIT = HOST / "systemd" / "diarchy-files.service"
+LEGACY_UNIT = "diarchy-file-portal.service"
+# What a version up to 0.3 installed for its file portal, relative to the home folder.
+LEGACY_CLIENT_PROGRAMS = (".local/bin/diarchy-file-portal-receiver", ".local/bin/diarchy-file-portal-send")
+LEGACY_APP = "Applications/Diarchy File Portal.app"
+LEGACY_HOST_FILES = (
+    ".local/bin/diarchy-file-portal",
+    ".local/bin/diarchy-file-portal-remote",
+    ".local/bin/diarchy-file-portal-ingest",
+    f".config/systemd/user/{LEGACY_UNIT}",
+)
 
 _ACTIVE_CASE: "ClipboardFileTransferInstallTests | None" = None
 
@@ -111,7 +114,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         (self.tmpdir / "known_hosts").write_text(
             "".join(f"{alias} {pinned_key}" for alias in ("diarchy-test-host", "100.64.0.10", "192.0.2.10"))
         )
-        self._write_python_gi_stub()
+        (self.tmpdir / "dev-fuse").write_text("")
 
     def _clear_active(self) -> None:
         global _ACTIVE_CASE
@@ -245,29 +248,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         self.wl_paste = self._write_executable("wl-paste", "#!/usr/bin/env bash\nprintf 'host clipboard'\n")
         self.wl_copy = self._write_executable("wl-copy", "#!/usr/bin/env bash\ncat >/dev/null\n")
         self.rsync = self._write_executable("rsync", "#!/usr/bin/env bash\nexit 0\n")
-        # `open -g <app>` runs the File Portal app as a process whose command is its executable path.
-        os.mkfifo(self.tmpdir / "app.fifo")
-        self.open = self._write_executable(
-            "open",
-            "#!/usr/bin/env bash\n"
-            f"( exec -a \"$2/Contents/MacOS/diarchy-file-portal\" /bin/cat 0<>'{self.tmpdir}/app.fifo' >/dev/null 2>&1 ) &\n",
-        )
         self.notify_send = self._write_executable("notify-send", "#!/usr/bin/env bash\nexit 0\n")
-        self.python_no_gi = self._write_executable(
-            "python-no-gi",
-            textwrap.dedent(
-                """\
-                #!/usr/bin/env python3
-                import sys
-                code = sys.argv[sys.argv.index("-c") + 1]
-                if "sys.version_info" in code:
-                    raise SystemExit(0)
-                if "import gi" in code:
-                    raise SystemExit(1)
-                raise SystemExit(0)
-                """
-            ),
-        )
+        self.fusermount = self._write_executable("fusermount3", "#!/usr/bin/env bash\nexit 0\n")
         self.systemctl = self._write_executable(
             "systemctl",
             textwrap.dedent(
@@ -282,14 +264,19 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                     raise SystemExit(1)
                 if "diarchy-kvm.service" in argv and os.environ.get("FAKE_KVM_SERVICE_DOWN", "0") == "1":
                     raise SystemExit(1)
-                if argv == ["--user", "restart", "diarchy-file-portal.service"] and os.environ.get("FAKE_FAIL_PORTAL_RESTART", "0") == "1":
+                if "diarchy-files.service" in argv and os.environ.get("FAKE_FILES_SERVICE_DOWN", "0") == "1":
+                    raise SystemExit(1)
+                if argv == ["--user", "daemon-reload"] and os.environ.get("FAKE_FAIL_RELOAD", "0") == "1":
                     raise SystemExit(47)
-                if "diarchy-file-portal.service" in argv and os.environ.get("FAKE_FILE_PORTAL_SERVICE_DOWN", "0") == "1":
-                    raise SystemExit(1)
-                if "--user" in argv and "is-enabled" in argv and os.environ.get("FAKE_FILE_PORTAL_SERVICE_DISABLED", "0") == "1":
-                    raise SystemExit(1)
-                if argv == ["--user", "is-active", "--quiet", "diarchy-file-portal.service"] and os.environ.get("FAKE_FILE_PORTAL_SERVICE_INACTIVE", "0") == "1":
-                    raise SystemExit(1)
+                # As systemd does: a unit without a file is not enabled or active, and cannot be disabled.
+                if "diarchy-file-portal.service" in argv:
+                    unit = Path(os.environ["HOME"], ".config/systemd/user/diarchy-file-portal.service")
+                    if not unit.exists() and argv[1] in ("is-enabled", "is-active", "stop", "disable"):
+                        raise SystemExit(1)
+                    if argv[1] == "is-enabled" and os.environ.get("FAKE_PORTAL_DISABLED", "0") == "1":
+                        raise SystemExit(1)
+                    if argv[1] == "is-active" and os.environ.get("FAKE_PORTAL_INACTIVE", "0") == "1":
+                        raise SystemExit(3)
                 raise SystemExit(0)
                 """
             ),
@@ -426,23 +413,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             ),
         )
 
-    def _write_python_gi_stub(self) -> None:
-        package = self.tmpdir / "python-stubs" / "gi"
-        repository = package / "repository"
-        repository.mkdir(parents=True)
-        (package / "__init__.py").write_text(
-            "def require_version(name, version):\n"
-            "    allowed = {('Gtk', '3.0'), ('Gdk', '3.0'), ('GtkLayerShell', '0.1')}\n"
-            "    if (name, version) not in allowed:\n"
-            "        raise ValueError((name, version))\n"
-        )
-        (repository / "__init__.py").write_text(
-            "class Gdk: pass\n"
-            "class Gtk: pass\n"
-            "class GtkLayerShell: pass\n"
-        )
-        self.pythonpath = str(package.parent)
-
     def _make_bundle(self, path: Path, bundle_id: str, *, marker: str | None = None) -> None:
         (path / "Contents").mkdir(parents=True)
         (path / "Contents" / "Info.plist").write_text(f"CFBundleIdentifier={bundle_id}\n")
@@ -476,7 +446,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             "SSH_KEYSCAN_BIN": str(self.ssh_keyscan),
             "WL_PASTE_BIN": str(self.wl_paste),
             "WL_COPY_BIN": str(self.wl_copy),
-            "OPEN_BIN": str(self.open),
+            "FUSERMOUNT_BIN": str(self.fusermount),
+            "DIARCHY_FUSE_PATH": str(self.tmpdir / "dev-fuse"),
             "PYTHON_BIN": sys.executable,
             "SYSTEMCTL_BIN": str(self.systemctl),
             "NOTIFY_SEND_BIN": str(self.notify_send),
@@ -486,7 +457,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             "DIARCHY_SSH_PORT": "22",
             "FAKE_SSH_DOWN": "1" if ssh_down else "0",
             "FAKE_ROUTE_DOWN": "0",
-            "PYTHONPATH": self.pythonpath + os.pathsep + os.environ.get("PYTHONPATH", ""),
         }
         if fail_tool is not None:
             env["FAIL_TOOL"] = fail_tool
@@ -513,9 +483,30 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         if scenario not in {"missing-binary", "host-missing"}:
             run_installer("client", [], home)
             run_installer("host", [], home)
+            self.install_file_service(home)
         if scenario == "wrong-mode":
             (home / ".local" / "bin" / "diarchy-file").chmod(0o644)
         return home
+
+    def install_file_service(self, home: Path) -> None:
+        """What `install-files.sh` leaves, which the host doctor looks at."""
+        program = home / ".local" / "bin" / "diarchy-files"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        unit = home / ".config" / "systemd" / "user" / HOST_FILES_UNIT.name
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(HOST_FILES_UNIT, unit)
+        unit.chmod(0o644)
+
+    def plant_legacy_portal(self, home: Path) -> None:
+        """The client side of the file portal of a version up to 0.3."""
+        for relative in LEGACY_CLIENT_PROGRAMS:
+            path = home / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/sh\nold\n")
+            path.chmod(0o755)
+        self._make_bundle(home / LEGACY_APP, FILE_PORTAL_BUNDLE_ID, marker="old")
 
     def tool_entries(self, tool: str | None = None) -> list[dict[str, object]]:
         if not self.log.exists():
@@ -558,6 +549,9 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         (home / "Drop" / "from-host").mkdir(parents=True)
         (home / "Drop" / "from-host" / "kept.txt").write_text("kept\\n")
         (home / "Drop" / "to-host").mkdir()
+        self.plant_legacy_portal(home)
+        if custom_bin:
+            shutil.copytree(home / ".local" / "bin", bin_dir, dirs_exist_ok=True)
         sibling_markers = [
             home / "Drop" / "unrelated-after-snapshot.txt",
             home / "Applications" / "unrelated-after-snapshot.txt",
@@ -581,7 +575,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             home / "Drop" / "from-host",
             home / "Drop" / "to-host",
             home / "Applications" / "Diarchy Drop.app",
-            home / "Applications" / "Diarchy File Portal.app",
+            home / LEGACY_APP,
         ]
         before = {path: (path.exists() or path.is_symlink(), tree_hash(path), stat.S_IMODE(path.lstat().st_mode) if path.exists() or path.is_symlink() else None) for path in exact_destinations}
         env = {"BIN_DIR": str(bin_dir), "ROLLBACK_SIBLING_MARKERS": os.pathsep.join(str(path) for path in sibling_markers)}
@@ -616,11 +610,11 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         self,
         *,
         fail_commit_after: int | None = None,
-        fail_restart: bool = False,
+        fail_reload: bool = False,
         service_initially_enabled: bool = True,
         service_initially_active: bool = True,
     ) -> None:
-        scenario = f"host-commit-{fail_commit_after}" if fail_commit_after else "host-restart"
+        scenario = f"host-commit-{fail_commit_after}" if fail_commit_after else "host-reload"
         home = self.tmpdir / f"rollback-{scenario}"
         home.mkdir()
         bin_dir = home / ".local" / "bin"
@@ -640,10 +634,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         exact_files = [
             bin_dir / "diarchy-clipboard-remote",
             bin_dir / "diarchy-file-transfer-host-doctor",
-            bin_dir / "diarchy-file-portal",
-            bin_dir / "diarchy-file-portal-remote",
-            bin_dir / "diarchy-file-portal-ingest",
-            unit_dir / "diarchy-file-portal.service",
+            *(home / relative for relative in LEGACY_HOST_FILES),
         ]
         for index, path in enumerate(exact_files):
             path.write_text(f"old host artifact {index}\n")
@@ -662,9 +653,9 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         }
         env = {
             "FAIL_COMMIT_AFTER": str(fail_commit_after or ""),
-            "FAKE_FAIL_PORTAL_RESTART": "1" if fail_restart else "0",
-            "FAKE_FILE_PORTAL_SERVICE_DISABLED": "0" if service_initially_enabled else "1",
-            "FAKE_FILE_PORTAL_SERVICE_INACTIVE": "0" if service_initially_active else "1",
+            "FAKE_FAIL_RELOAD": "1" if fail_reload else "0",
+            "FAKE_PORTAL_DISABLED": "0" if service_initially_enabled else "1",
+            "FAKE_PORTAL_INACTIVE": "0" if service_initially_active else "1",
         }
 
         log_start = len(self.tool_entries("systemctl"))
@@ -681,15 +672,10 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
         for path, mode in before_parent_modes.items():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
-        rollback_calls = [
-            entry["argv"]
-            for entry in self.tool_entries("systemctl")[log_start:]
-        ]
-        self.assertIn(["--user", "daemon-reload"], rollback_calls)
-        expected_enabled = "enable" if service_initially_enabled else "disable"
-        expected_active = "restart" if service_initially_active else "stop"
-        self.assertIn(["--user", expected_enabled, "diarchy-file-portal.service"], rollback_calls)
-        self.assertIn(["--user", expected_active, "diarchy-file-portal.service"], rollback_calls)
+        calls = [entry["argv"] for entry in self.tool_entries("systemctl")[log_start:]]
+        self.assertIn(["--user", "daemon-reload"], calls)
+        for verb, expected in (("enable", service_initially_enabled), ("restart", service_initially_active)):
+            self.assertEqual(["--user", verb, LEGACY_UNIT] in calls, expected, calls)
 
     def test_both_dry_runs_are_rootless_and_non_mutating(self) -> None:
         before = tree_hash(self.home)
@@ -741,28 +727,40 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             self.home / ".local/bin/diarchy-terminal": CLIENT / "diarchy-terminal",
             self.home / ".local/bin/diarchy-host-key": CLIENT / "diarchy-host-key",
             self.home / ".local/bin/diarchy-clipboard-file-transfer-client-doctor": CLIENT_DOCTOR,
-            self.home / ".local/bin/diarchy-file-portal-receiver": FILE_PORTAL_RECEIVER,
-            self.home / ".local/bin/diarchy-file-portal-send": FILE_PORTAL_SENDER,
             self.home / ".local/bin/diarchy-clipboard-remote": HOST / "diarchy-clipboard-remote",
             self.home / ".local/bin/diarchy-file-transfer-host-doctor": HOST_DOCTOR,
-            self.home / ".local/bin/diarchy-file-portal": HOST_FILE_PORTAL,
-            self.home / ".local/bin/diarchy-file-portal-remote": HOST_FILE_PORTAL_REMOTE,
-            self.home / ".local/bin/diarchy-file-portal-ingest": HOST_FILE_PORTAL_INGEST,
         }
         for installed, source in expected.items():
             with self.subTest(installed=installed.name):
                 self.assertEqual(installed.read_bytes(), source.read_bytes())
                 self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
-        unit = self.home / ".config/systemd/user/diarchy-file-portal.service"
-        self.assertEqual(unit.read_bytes(), HOST_FILE_PORTAL_UNIT.read_bytes())
-        self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
-        self.assertIn("ExecStart=%h/.local/bin/diarchy-file-portal", unit.read_text())
-        self.assertIn("WantedBy=graphical-session.target", unit.read_text())
-        systemctl_argvs = [entry["argv"] for entry in self.tool_entries("systemctl")]
-        self.assertIn(["--user", "daemon-reload"], systemctl_argvs)
-        self.assertIn(["--user", "enable", "diarchy-file-portal.service"], systemctl_argvs)
-        self.assertIn(["--user", "restart", "diarchy-file-portal.service"], systemctl_argvs)
-        self.assertNotIn(["--user", "enable", "--now", "diarchy-file-portal.service"], systemctl_argvs)
+
+    @needs_host_python
+    def test_host_installer_removes_the_file_portal_of_an_older_version(self) -> None:
+        home = self.tmpdir / "host-upgrade"
+        for relative in LEGACY_HOST_FILES:
+            (home / relative).parent.mkdir(parents=True, exist_ok=True)
+            (home / relative).write_text("old\n")
+
+        result = self.run_installer("host", [], home)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("[ok] Removed the file portal of an older version", result.stdout)
+        for relative in LEGACY_HOST_FILES:
+            self.assertFalse((home / relative).exists(), relative)
+        calls = [entry["argv"] for entry in self.tool_entries("systemctl")]
+        stop, disable = ["--user", "stop", LEGACY_UNIT], ["--user", "disable", LEGACY_UNIT]
+        self.assertLess(calls.index(stop), calls.index(disable))
+        self.assertIn(["--user", "daemon-reload"], calls[calls.index(disable):])
+
+    @needs_host_python
+    def test_host_installer_on_a_host_without_the_old_portal_leaves_systemd_alone(self) -> None:
+        result = run_installer("host", [], self.home)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertNotIn("older version", result.stdout)
+        verbs = {entry["argv"][1] for entry in self.tool_entries("systemctl") if entry["argv"][0] == "--user"}
+        self.assertEqual(verbs, {"is-enabled", "is-active"})
 
     @needs_host_python
     def test_both_required_drop_paths_are_private(self) -> None:
@@ -810,6 +808,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
     @needs_host_python
     def test_host_doctor_has_no_outbound_liveness(self) -> None:
         run_installer("host", [], self.home)
+        self.install_file_service(self.home)
         result = run_doctor("host", self.home)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(all(line.startswith("[ok]") for line in result.stdout.splitlines() if line))
@@ -820,9 +819,6 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         return self._env(home) | {
             "CLIPBOARD_BRIDGE_BIN": str(bin_dir / "diarchy-clipboard-bridge"),
             "PASTEBOARD_BIN": str(bin_dir / "diarchy-pasteboard"),
-            "FILE_PORTAL_APP": str(home / "Applications" / "Diarchy File Portal.app"),
-            "FILE_PORTAL_RECEIVER_BIN": str(bin_dir / "diarchy-file-portal-receiver"),
-            "FILE_PORTAL_SENDER_BIN": str(bin_dir / "diarchy-file-portal-send"),
         }
 
     def _link(self, home: Path, command: str) -> str:
@@ -833,43 +829,75 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         return result.stdout
 
     def _start_old_link(self, home: Path) -> list[subprocess.Popen[bytes]]:
-        """A protocol 1 bridge and a receiver, with the metadata `diarchy-kvm` wrote for them."""
-        receiver = home / ".local" / "bin" / "diarchy-file-portal-receiver"
-        receiver.parent.mkdir(parents=True, exist_ok=True)
-        receiver.write_text("import time\ntime.sleep(60)\n")
-        receiver.chmod(0o755)
+        """A protocol 1 bridge, and the portal app and receiver, with the metadata an older version wrote for them."""
+        self.plant_legacy_portal(home)
+        receiver = home / LEGACY_CLIENT_PROGRAMS[0]
+        ready = self.tmpdir / "receiver-up"
+        receiver.write_text(f"import pathlib, time\npathlib.Path({str(ready)!r}).touch()\ntime.sleep(60)\n")
         sleeper = "import time; time.sleep(60)"
+        app = home / LEGACY_APP / "Contents/MacOS/diarchy-file-portal"
         processes = [
             subprocess.Popen([sys.executable, "-c", sleeper, "--diarchy-clipboard-bridge-runtime-v1", "--routed", "200"]),
             subprocess.Popen([sys.executable, str(receiver)]),
+            subprocess.Popen([str(app)], executable="/bin/cat", stdin=subprocess.PIPE, stdout=subprocess.DEVNULL),
         ]
         for process in processes:
             self.addCleanup(lambda process=process: (process.kill(), process.wait()))
+        self.addCleanup(processes[2].stdin.close)
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline, "the old receiver did not start")
+            time.sleep(0.01)
         bridge_dir = self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}"
-        portal_dir = self.tmpdir / f"diarchy-file-portal-{os.getuid()}"
         bridge_dir.mkdir()
-        portal_dir.mkdir()
         (bridge_dir / "pid").write_text(f"{processes[0].pid}\ndiarchy-clipboard-bridge-runtime-v1\n")
-        (portal_dir / "receiver.pid").write_text(f"{processes[1].pid}\n")
-        (portal_dir / "receiver.ready").write_text("ready\n")
         return processes
 
-    def test_upgrade_replaces_a_running_old_link_and_starts_it_again(self) -> None:
+    def test_upgrade_ends_and_removes_the_old_portal_and_starts_the_link_again(self) -> None:
         home = self.tmpdir / "upgrade"
-        home.mkdir()
+        (home / "Drop" / "from-host").mkdir(parents=True)
+        (home / "Drop" / "from-host" / "kept.txt").write_text("kept\n")
         old = self._start_old_link(home)
         self.addCleanup(self._link, home, "off")
 
         result = self.run_installer("client", [], home)
 
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("[ok] Removed the File Portal of an older version", result.stdout)
         for process in old:
-            self.assertIsNotNone(process.poll(), "an old process is still running")
-        status = self._link(home, "status")
-        self.assertNotIn("crashed)", status.split("files:")[1])
-        self.assertNotIn("off", status)
-        new_bridge = (self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}" / "pid").read_text().split()[0]
-        self.assertNotEqual(int(new_bridge), old[0].pid)
+            process.wait(timeout=10)
+        for relative in (*LEGACY_CLIENT_PROGRAMS, LEGACY_APP):
+            self.assertFalse((home / relative).exists(), relative)
+        self.assertEqual((home / "Drop" / "from-host" / "kept.txt").read_text(), "kept\n")
+        # Not the state: the pasteboard helper that the fake compiler makes ends at once, and the bridge says so.
+        self.assertNotIn("off", self._link(home, "status"))
+        new_bridge = int((self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}" / "pid").read_text().split()[0])
+        self.assertNotEqual(new_bridge, old[0].pid)
+        os.kill(new_bridge, 0)
+
+    def test_a_portal_left_running_by_a_link_that_is_off_ends_too(self) -> None:
+        home = self.tmpdir / "upgrade-portal-only"
+        old = self._start_old_link(home)
+        old[0].kill()
+        old[0].wait()
+        shutil.rmtree(self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}")
+
+        result = self.run_installer("client", [], home)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        for process in old[1:]:
+            process.wait(timeout=10)
+        self.assertNotIn("Restarted", result.stdout)
+
+    def test_another_programs_app_with_the_portals_name_stays(self) -> None:
+        home = self.tmpdir / "foreign-portal"
+        self._make_bundle(home / LEGACY_APP, "com.example.foreign")
+
+        result = self.run_installer("client", [], home)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((home / LEGACY_APP / "Contents" / "Info.plist").is_file())
+        self.assertNotIn("older version", result.stdout)
 
     def test_install_leaves_a_link_that_was_off_off(self) -> None:
         home = self.tmpdir / "install-off"
@@ -877,7 +905,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for _ in range(2):
             result = self.run_installer("client", [], home)
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self._link(home, "status"), "Diarchy Link: off (clipboard: off, files: off)\n")
+        self.assertEqual(self._link(home, "status"), "Diarchy Link: off (clipboard: off)\n")
 
     def test_a_failed_upgrade_restores_and_restarts_the_link(self) -> None:
         home = self.tmpdir / "failed-upgrade"
@@ -900,10 +928,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for scenario, target in (
             ("live-app-symlink", Path("Applications/Diarchy Drop.app")),
             ("dangling-app-symlink", Path("Applications/Diarchy Drop.app")),
-            ("live-portal-app-symlink", Path("Applications/Diarchy File Portal.app")),
-            ("dangling-portal-app-symlink", Path("Applications/Diarchy File Portal.app")),
             ("command-symlink", Path(".local/bin/diarchy-file")),
-            ("receiver-symlink", Path(".local/bin/diarchy-file-portal-receiver")),
             ("drop-symlink", Path("Drop/from-host")),
         ):
             with self.subTest(scenario=scenario):
@@ -926,9 +951,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
     @needs_host_python
     def test_host_refuses_live_and_dangling_destination_symlinks(self) -> None:
         for scenario, target in (
-            ("live-host-portal-symlink", Path(".local/bin/diarchy-file-portal")),
-            ("dangling-host-portal-remote-symlink", Path(".local/bin/diarchy-file-portal-remote")),
-            ("dangling-host-service-symlink", Path(".config/systemd/user/diarchy-file-portal.service")),
+            ("live-host-clipboard-symlink", Path(".local/bin/diarchy-clipboard-remote")),
+            ("dangling-host-doctor-symlink", Path(".local/bin/diarchy-file-transfer-host-doctor")),
         ):
             with self.subTest(scenario=scenario):
                 home = self.tmpdir / scenario
@@ -951,20 +975,20 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for fail_tool in ("osacompile", "swiftc", "plistbuddy", "codesign", "final-move"):
             with self.subTest(fail_tool=fail_tool):
                 self.assert_client_install_failure_rolls_back(fail_tool)
-        for commit_operation in range(1, 17):
+        for commit_operation in range(1, 15):
             with self.subTest(commit_operation=commit_operation):
                 self.assert_client_install_failure_rolls_back(fail_commit_after=commit_operation)
         self.assert_client_install_failure_rolls_back(fail_commit_after=4, custom_bin=True)
 
     @needs_host_python
     def test_host_install_rolls_back_after_each_injected_failure(self) -> None:
-        for commit_operation in range(1, 7):
+        for commit_operation in range(1, 3):
             with self.subTest(commit_operation=commit_operation):
                 self.assert_host_install_failure_rolls_back(
                     fail_commit_after=commit_operation,
                 )
         self.assert_host_install_failure_rolls_back(
-            fail_restart=True,
+            fail_reload=True,
             service_initially_enabled=False,
             service_initially_active=False,
         )
@@ -1072,7 +1096,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
 
         committed = self.run_installer("host", [], home)
         self.assertEqual(committed.returncode, 0, committed.stderr)
-        installed = home / ".local" / "bin" / "diarchy-file-portal"
+        installed = home / ".local" / "bin" / "diarchy-clipboard-remote"
         committed_digest = tree_hash(installed)
 
         allow_b.write_text("go\n")
@@ -1110,12 +1134,9 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
             ("host", "WL_COPY_BIN", self.tmpdir / "missing-wl-copy", str(self.tmpdir / "missing-wl-copy")),
             ("host", "RSYNC_BIN", self.tmpdir / "missing-rsync", str(self.tmpdir / "missing-rsync")),
             ("host", "NOTIFY_SEND_BIN", self.tmpdir / "missing-notify-send", str(self.tmpdir / "missing-notify-send")),
-            ("host", "PYTHON_BIN", self.python_no_gi, "PyGObject GTK 3"),
         )
         for side, variable, missing, expected_message in cases:
             with self.subTest(side=side, variable=variable):
-                if variable == "PYTHON_BIN" and sys.version_info < (3, 11):
-                    self.skipTest(HOST_PYTHON_SKIP_REASON)
                 home = self.tmpdir / f"missing-{side}-{variable.lower()}"
                 home.mkdir()
                 before = tree_hash(home)
@@ -1446,6 +1467,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
     def test_doctors_fail_when_runtime_dependency_or_service_is_missing(self) -> None:
         run_installer("client", [], self.home)
         run_installer("host", [], self.home)
+        self.install_file_service(self.home)
         cases = (
             (
                 "host-wl-copy",
@@ -1460,16 +1482,22 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
                 "notify-send",
             ),
             (
-                "host-gi",
+                "host-fusermount3",
                 "host",
-                {"PYTHON_BIN": str(self.python_no_gi)},
-                "PyGObject GTK 3",
+                {"FUSERMOUNT_BIN": str(self.tmpdir / "missing-fusermount3")},
+                "fusermount3",
             ),
             (
-                "host-file-portal-service",
+                "host-fuse-device",
                 "host",
-                {"FAKE_FILE_PORTAL_SERVICE_DOWN": "1"},
-                "diarchy-file-portal.service",
+                {"DIARCHY_FUSE_PATH": str(self.tmpdir / "missing-fuse")},
+                "missing-fuse is missing",
+            ),
+            (
+                "host-files-service",
+                "host",
+                {"FAKE_FILES_SERVICE_DOWN": "1"},
+                "diarchy-files.service is not enabled and active",
             ),
         )
         for name, side, extra_env, expected in cases:
@@ -1488,6 +1516,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
     @needs_host_python
     def test_host_doctor_does_not_need_the_kvm_service(self) -> None:
         run_installer("host", [], self.home)
+        self.install_file_service(self.home)
         result = subprocess.run(
             [str(HOST_DOCTOR)],
             env=self._env(self.home) | {"FAKE_KVM_SERVICE_DOWN": "1"},
@@ -1510,6 +1539,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
     def test_doctors_are_read_only(self) -> None:
         run_installer("client", [], self.home)
         run_installer("host", [], self.home)
+        self.install_file_service(self.home)
         before = tree_hash(self.home)
         self.assertEqual(run_doctor("client", self.home).returncode, 0)
         self.assertEqual(run_doctor("host", self.home).returncode, 0)
@@ -1519,17 +1549,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         result = run_installer("client", [], self.home)
         self.assertEqual(result.returncode, 0, result.stderr)
         app = self.home / "Applications" / "Diarchy Drop.app"
-        portal_app = self.home / "Applications" / "Diarchy File Portal.app"
         self.assertTrue(app.is_dir())
-        self.assertTrue(portal_app.is_dir())
         self.assertEqual((app / "Contents" / "Info.plist").read_text().strip(), f"CFBundleIdentifier={DROP_BUNDLE_ID}")
-        portal_plist = (portal_app / "Contents" / "Info.plist").read_text()
-        self.assertIn(f"<string>{FILE_PORTAL_BUNDLE_ID}</string>", portal_plist)
-        self.assertIn("<key>LSUIElement</key>", portal_plist)
-        self.assertIn("<true/>", portal_plist)
-        self.assertIn("<key>CFBundleExecutable</key>", portal_plist)
-        self.assertIn("<string>diarchy-file-portal</string>", portal_plist)
-        self.assertEqual(stat.S_IMODE((portal_app / "Contents/MacOS/diarchy-file-portal").stat().st_mode), 0o755)
         self.assertFalse(list((self.home / "Applications").glob(".Diarchy Drop.stage*")))
         self.assertFalse(list(self.tmpdir.glob("diarchy-drop-client.*")))
         osacompile_argv = self.tool_entries("osacompile")[-1]["argv"]
@@ -1543,20 +1564,8 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         helper = self.home / ".local" / "bin" / "diarchy-pasteboard"
         self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755)
         self.assertIn(str(CLIENT / "diarchy-pasteboard.swift"), builds[str(CLIENT / "diarchy-pasteboard.swift")])
-        swiftc_argv = next(
-            entry["argv"] for entry in self.tool_entries("swiftc") if str(FILE_PORTAL_SWIFT) in entry["argv"]
-        )
-        self.assertIn(str(FILE_PORTAL_STAGING_SWIFT), swiftc_argv)
-        self.assertIn("-framework", swiftc_argv)
-        self.assertIn("AppKit", swiftc_argv)
-        self.assertIn("-o", swiftc_argv)
-        swift_stage = Path(swiftc_argv[swiftc_argv.index("-o") + 1])
-        self.assertEqual(swift_stage.name, "diarchy-file-portal")
-        self.assertTrue(swift_stage.parent.name.startswith("diarchy-drop-client."))
-        self.assertEqual(swift_stage.parent.parent, self.tmpdir)
         codesign_entries = self.tool_entries("codesign")
         self.assertTrue(any(Path(entry["argv"][4]) == stage_path for entry in codesign_entries))
-        self.assertTrue(any(Path(entry["argv"][4]).name == "Diarchy File Portal.app" for entry in codesign_entries))
 
         replacement_home = self.tmpdir / "replacement-home"
         replacement_home.mkdir()
@@ -1676,7 +1685,7 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         ]
         for path in forbidden_paths:
             self.assertFalse(path.exists(), path)
-        self.assertTrue((self.home / ".config" / "systemd" / "user" / "diarchy-file-portal.service").is_file())
+        self.assertFalse((self.home / ".config" / "systemd" / "user" / LEGACY_UNIT).exists())
         for artifact in (CLIENT_INSTALLER, HOST_INSTALLER, CLIENT_DOCTOR, HOST_DOCTOR, APPLESCRIPT):
             text = artifact.read_text().lower()
             self.assertNotIn("sudo", text)

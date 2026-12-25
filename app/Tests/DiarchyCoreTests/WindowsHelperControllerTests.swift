@@ -5,28 +5,38 @@ import Testing
 
 /// A helper written in shell: it logs what it starts with and what it reads, and answers each line with a status whose
 /// `taken` counts the lines of this run, so a test knows the line is in the log. `give_back_all` makes it crash.
-/// Files beside it change how it behaves: `mute` (no answers), `hang` (ignores the end of its input and SIGTERM).
+/// Files beside it change how it behaves: `mute` (no answers), `hang` (ignores the end of its input and SIGTERM),
+/// `notices` (says one as it starts and one as it ends). Told that window passing is off, it says `off` and, having
+/// nothing to give back, nothing to a `suspend`.
 private let scriptedHelper = #"""
     #!/bin/sh
     dir=$(dirname "$0")
     [ -e "$dir/hang" ] && trap '' TERM
     status() {
         printf '{"state":"%s","message":"","taken":%d,"sent":0,"can_record_screen":true,"can_control":true,%s}\n' "$1" "$2" \
-            '"shortcut_problem":""'
+            '"shortcut_problem":"","files":{"state":"off","message":"","transfers":[]}'
+    }
+    notice() {
+        [ -e "$dir/notices" ] && printf '{"notice":{"title":"%s","body":"In Drop."}}\n' "$1"
     }
     echo started >>"$dir/log"
+    notice Started
     status connecting 0
     n=0
+    windows=on
     while IFS= read -r line; do
         printf '%s\n' "$line" >>"$dir/log"
         n=$((n + 1))
         case $line in
             *'"give_back_all"'*) exit 3 ;;
-            *'"suspend"'*) state=suspended ;;
+            *'"windows":false'*) windows=off ;;
+            *'"suspend"'*) [ $windows = off ] && continue; state=suspended ;;
             *) state=ready ;;
         esac
+        [ $windows = off ] && state=off
         [ -e "$dir/mute" ] || status "$state" "$n"
     done
+    notice Ended
     echo ended >>"$dir/log"
     [ -e "$dir/hang" ] && exec sleep 600
     exit 0
@@ -45,6 +55,7 @@ private final class Rig {
     let sleeper = ManualSleeper()
     let clock = FakeClock()
     private let changes: AsyncStream<WindowsHelperSnapshot?>
+    let notices: AsyncStream<String>
 
     init(executable: String? = nil) throws {
         directory = FileManager.default.temporaryDirectory
@@ -56,11 +67,13 @@ private final class Rig {
         let path = executable ?? script.path
         let (changes, continuation) = AsyncStream.makeStream(of: WindowsHelperSnapshot?.self)
         self.changes = changes
+        let (notices, noticed) = AsyncStream.makeStream(of: String.self)
+        self.notices = notices
         let sleeper = sleeper
         let clock = clock
         controller = WindowsHelperController(
             launch: { try WindowsHelperProcess.launch(executable: path, onLine: $0) },
-            onChange: { continuation.yield($0) }, sleep: { await sleeper.sleep($0) }, now: { clock.now })
+            onChange: { continuation.yield($0) }, onNotice: { noticed.yield($0.title) }, sleep: { await sleeper.sleep($0) }, now: { clock.now })
     }
 
     deinit { try? FileManager.default.removeItem(at: directory) }
@@ -107,8 +120,8 @@ private final class Rig {
     }
 }
 
-private let left = WindowsHelperSettings(hostSide: .left, kvm: false)
-private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: false))
+private let left = WindowsHelperSettings(hostSide: .left, kvm: false, windows: true, files: true)
+private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: false, windows: true, files: true))
 
 @Suite(.timeLimit(.minutes(1))) struct WindowsHelperControllerTests {
     @Test func startsTheHelperWithTheSettingsAndPublishesWhatItSays() async throws {
@@ -124,10 +137,10 @@ private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: fal
         let rig = try Rig()
         await rig.controller.configure(left)
         await rig.controller.configure(left)
-        await rig.controller.configure(WindowsHelperSettings(hostSide: .top, kvm: true))
+        await rig.controller.configure(WindowsHelperSettings(hostSide: .top, kvm: true, windows: true, files: true))
         await rig.heard(2)
         #expect(
-            try rig.entries() == [.word("started"), leftCommand, .command(.settings(hostSide: "top", kvm: true))])
+            try rig.entries() == [.word("started"), leftCommand, .command(.settings(hostSide: "top", kvm: true, windows: true, files: true))])
     }
 
     @Test func aHelperThatEndsIsStartedAgainAfterGrowingPausesUpToAMinute() async throws {
@@ -236,6 +249,33 @@ private let leftCommand = Rig.Entry.command(.settings(hostSide: "left", kvm: fal
         await suspended
     }
 
+    /// A helper that has no windows to give back never says `suspended`: waiting for it would hold every stream back.
+    @Test(arguments: [true, false])
+    func suspendDoesNotWaitWhileWindowPassingIsOff(helperHasSpoken: Bool) async throws {
+        let rig = try Rig()
+        await rig.controller.configure(WindowsHelperSettings(hostSide: .left, kvm: false, windows: false, files: true))
+        if helperHasSpoken { await rig.heard(1, state: .off) }
+        await rig.controller.suspend(reason: "Streaming is running.")
+        await rig.controller.resume()
+        await rig.heard(3, state: .off)
+        // It is told all the same, for when windows are switched on while the stream runs.
+        #expect(try rig.entries().suffix(2) == [.command(.suspend(reason: "Streaming is running.")), .command(.resume)])
+    }
+
+    @Test func noticesArePassedOnAlsoFromAHelperThatIsEnding() async throws {
+        let rig = try Rig()
+        try rig.flag("notices")
+        await rig.controller.configure(left)
+        await rig.heard(1)
+        await rig.controller.configure(nil)
+        var said: [String] = []
+        for await title in rig.notices {
+            said.append(title)
+            if said.count == 2 { break }
+        }
+        #expect(said == ["Started", "Ended"])
+    }
+
     @Test func suspendWithoutAHelperReturnsAtOnce() async throws {
         let rig = try Rig()
         await rig.controller.suspend(reason: "Streaming is running.")
@@ -284,10 +324,11 @@ private func checklist(_ overrides: [StepID: StepState] = [:]) -> ChecklistResul
         probe: nil)
 }
 
-private func configuration(windows: Bool = true) -> DiarchyConfig {
+private func configuration(windows: Bool = true, link: Bool = true) -> DiarchyConfig {
     var config = DiarchyConfig(sshUser: "alice", lanHost: "192.0.2.10")
     config.kvmSide = .top
     config.windowsEnabled = windows
+    config.linkEnabled = link
     return config
 }
 
@@ -295,10 +336,20 @@ private func configuration(windows: Bool = true) -> DiarchyConfig {
     @Test func theHelperGetsTheSideAndWhetherKVMIsOn() {
         #expect(
             WindowsHelperSettings(config: configuration(), checklist: checklist(), mode: .kvm)
-                == WindowsHelperSettings(hostSide: .top, kvm: true))
+                == WindowsHelperSettings(hostSide: .top, kvm: true, windows: true, files: true))
         #expect(
             WindowsHelperSettings(config: configuration(), checklist: checklist(), mode: .streaming)
-                == WindowsHelperSettings(hostSide: .top, kvm: false))
+                == WindowsHelperSettings(hostSide: .top, kvm: false, windows: true, files: true))
+    }
+
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func theHelperRunsForWindowsAndForFiles(windows: Bool, link: Bool) {
+        let settings = WindowsHelperSettings(
+            config: configuration(windows: windows, link: link), checklist: checklist(), mode: .kvm)
+        #expect(
+            settings
+                == (windows || link
+                    ? WindowsHelperSettings(hostSide: .top, kvm: true, windows: windows, files: link) : nil))
     }
 
     /// Only what the two SSH sessions need: components, configuration and the confirmed host key.
@@ -309,7 +360,6 @@ private func configuration(windows: Bool = true) -> DiarchyConfig {
 
     @Test(arguments: [
         (nil, checklist()),
-        (configuration(windows: false), checklist()),
         (configuration(), nil),
         (configuration(), checklist([.components: .actionRequired])),
         (configuration(), checklist([.configuration: .failed])),

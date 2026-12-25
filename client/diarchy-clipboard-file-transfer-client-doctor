@@ -4,7 +4,6 @@ set -uo pipefail
 BIN_DIR=${BIN_DIR:-"$HOME/.local/bin"}
 APPLICATIONS_DIR=${APPLICATIONS_DIR:-"$HOME/Applications"}
 DROP_APP=${DIARCHY_DROP_APP:-"$APPLICATIONS_DIR/Diarchy Drop.app"}
-FILE_PORTAL_APP=${DIARCHY_FILE_PORTAL_APP:-"$APPLICATIONS_DIR/Diarchy File Portal.app"}
 PLIST_BUDDY_BIN=${PLIST_BUDDY_BIN:-/usr/libexec/PlistBuddy}
 ROUTE_BIN=${ROUTE_BIN:-/sbin/route}
 CONNECT_BIN=${CONNECT_BIN:-/usr/bin/nc}
@@ -13,7 +12,6 @@ RSYNC_BIN=${RSYNC_BIN:-rsync}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}
 DIARCHY_ROUTE_SH=${DIARCHY_ROUTE_SH:-"$BIN_DIR/diarchy-route.sh"}
 EXPECTED_DROP_ID=dev.sebastiangmz.diarchy-drop
-EXPECTED_FILE_PORTAL_ID=dev.sebastiangmz.diarchy-file-portal
 EXPECTED_ROUTE_SHA256=7075c4ebf5236d4f58551d1d3f1e701b023231b4ded652d4377d7fc4fab76afd
 failures=0
 
@@ -97,26 +95,6 @@ check_bundle_id() {
   fi
 }
 
-check_file_portal_bundle() {
-  check_bundle_id "$FILE_PORTAL_APP" "$EXPECTED_FILE_PORTAL_ID" "Diarchy File Portal"
-  local lsui executable executable_path
-  lsui=$(plist_value "$FILE_PORTAL_APP" LSUIElement) || {
-    fail "Diarchy File Portal LSUIElement metadata is unreadable"
-    return
-  }
-  executable=$(plist_value "$FILE_PORTAL_APP" CFBundleExecutable) || {
-    fail "Diarchy File Portal executable metadata is unreadable"
-    return
-  }
-  if [[ "$lsui" == true && "$executable" == diarchy-file-portal ]]; then
-    ok "Diarchy File Portal metadata is LSUIElement true with executable diarchy-file-portal"
-  else
-    fail "Diarchy File Portal metadata is unexpected"
-  fi
-  executable_path="$FILE_PORTAL_APP/Contents/MacOS/$executable"
-  check_executable "$executable_path" "Diarchy File Portal executable"
-}
-
 route_digest_is_reviewed() {
   local actual
   [[ -r "$DIARCHY_ROUTE_SH" ]] || return 1
@@ -138,11 +116,8 @@ check_executable "$BIN_DIR/diarchy-lan-learn" "LAN address learner"
 check_executable "$BIN_DIR/diarchy-terminal" "Host terminal"
 check_executable "$BIN_DIR/diarchy-host-key" "Host key tool"
 check_executable "$BIN_DIR/diarchy-clipboard-file-transfer-client-doctor" "Client doctor"
-check_executable "$BIN_DIR/diarchy-file-portal-receiver" "File portal receiver"
-check_executable "$BIN_DIR/diarchy-file-portal-send" "File portal sender"
 check_dir_mode "$HOME/Drop/from-host" "Drop/from-host"
 check_bundle_id "$DROP_APP" "$EXPECTED_DROP_ID" "Diarchy Drop"
-check_file_portal_bundle
 
 if route_digest_is_reviewed; then
   ok "Route contract has reviewed digest"

@@ -1,6 +1,6 @@
 # Security policy
 
-Diarchy is in public beta (`0.1.0-beta.1`). Only the latest release gets security fixes.
+Diarchy is in public beta (`0.4.0-beta.1`). Only the latest release gets security fixes.
 
 ## Report a vulnerability
 

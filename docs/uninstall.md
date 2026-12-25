@@ -13,7 +13,7 @@ Read each command before you run it. Several commands delete folders. The paths 
 1. In Diarchy, switch to Off. Then choose Quit. Stop the clipboard and file link with `~/.local/bin/diarchy-link off`.
 2. If you enabled "Launch at login": open System Settings, then General, then Login Items. Remove Diarchy.
    If Diarchy is still open, turn the setting off in Diarchy Settings first.
-3. Quit Lan Mouse, Moonlight, Diarchy Drop and Diarchy File Portal if they run.
+3. Quit Lan Mouse, Moonlight and Diarchy Drop if they run.
 
 ### Apps
 
@@ -26,7 +26,6 @@ rm -rf ~/Applications/Diarchy.app
 rm -rf "$HOME/Applications/Lan Mouse.app"
 rm -rf "$HOME/Applications/Moonlight.app"
 rm -rf "$HOME/Applications/Diarchy Drop.app"
-rm -rf "$HOME/Applications/Diarchy File Portal.app"
 ```
 
 Diarchy Windows, the helper that shows and passes windows, is inside `Diarchy.app` and goes with it.
@@ -38,7 +37,7 @@ An old `~/Applications/Diarchy KVM.app` can exist from an earlier version. Remov
 ```sh
 cd ~/.local/bin && rm -f \
   diarchy-clipboard-bridge diarchy-clipboard-file-transfer-client-doctor diarchy-client-doctor \
-  diarchy-config.sh diarchy-file diarchy-file-portal-receiver diarchy-file-portal-send \
+  diarchy-config.sh diarchy-file \
   diarchy-link diarchy-pasteboard \
   diarchy-kvm diarchy-kvm-accessibility-check diarchy-kvm-client-doctor diarchy-kvm-configure \
   diarchy-host-key diarchy-mac-fingerprint diarchy-route.sh diarchy-ssh diarchy-stream \
@@ -53,6 +52,8 @@ cd ~/.local/bin && rm -f \
 rm -rf ~/.config/diarchy
 # Lan Mouse configuration and certificate (upstream files, also rendered by Diarchy)
 rm -rf ~/.config/lan-mouse
+# Files that arrived by drag and drop (the newest 24 hours of them)
+rm -rf ~/Library/Caches/dev.sebastiangmz.diarchy
 # Received files. Check the folder first: it can hold your files.
 rm -rf ~/Drop/from-host
 rmdir ~/Drop 2>/dev/null || true
@@ -90,11 +91,14 @@ Diarchy installs four systemd user units. Each unit file is in `~/.config/system
 
 ```sh
 systemctl --user disable --now diarchy-kvm.service diarchy-sunshine.service \
-  diarchy-display.service diarchy-file-portal.service
+  diarchy-display.service diarchy-files.service
 rm -f ~/.config/systemd/user/diarchy-kvm.service ~/.config/systemd/user/diarchy-sunshine.service \
-  ~/.config/systemd/user/diarchy-display.service ~/.config/systemd/user/diarchy-file-portal.service
+  ~/.config/systemd/user/diarchy-display.service ~/.config/systemd/user/diarchy-files.service
 systemctl --user daemon-reload
 ```
+
+Stopping `diarchy-files.service` also takes its mount away. If a run that was killed left it behind, remove it with
+`fusermount3 -uz ~/.cache/diarchy/files` before you delete the caches below.
 
 ### Commands in `~/.local/bin`
 
@@ -103,11 +107,11 @@ cd ~/.local/bin && rm -f \
   diarchy-host diarchy-display diarchy-host-doctor diarchy-kvm-host-doctor \
   diarchy-check-sunshine-log diarchy-check-sunshine-service \
   diarchy-clipboard-remote diarchy-file-transfer-host-doctor \
-  diarchy-file-portal diarchy-file-portal-remote diarchy-file-portal-ingest \
+  diarchy-files \
   diarchy-windows diarchy-window-engine \
   lan-mouse sunshine
-# The list of windows a Mac held and its lock (in memory; they also vanish at logout)
-rm -f "$XDG_RUNTIME_DIR"/diarchy/windows.{json,lock}
+# The list of windows a Mac held, its lock and the file service's socket (in memory; they also vanish at logout)
+rm -f "$XDG_RUNTIME_DIR"/diarchy/{windows.json,windows.lock,files.sock}
 ```
 
 `lan-mouse` and `sunshine` here are the files that the installers placed. `sunshine` is a wrapper script from Diarchy.
@@ -141,7 +145,7 @@ The list is in `~/.config/lan-mouse/config.toml` on the host. Each entry is one 
 ```sh
 # Pinned upstream programs (use the version that you installed)
 rm -rf ~/.local/opt/sunshine ~/.local/opt/sunshine-2026.914.233613 ~/.local/opt/lan-mouse-0.11.0
-# Download caches
+# Download caches, and the files that were dragged to this host
 rm -rf ~/.cache/diarchy ~/.cache/diarchy-kvm
 # Agent and payload copied by the app
 rm -rf ~/.local/share/diarchy

@@ -13,6 +13,8 @@ public struct WindowsPresentation: Equatable, Sendable {
             (text, tone) = ("Stopped. Starting it again…", .attention)
         case nil:
             (text, tone) = ("Starting…", .busy)
+        case .off:
+            (text, tone) = ("Off", .inactive)
         case .connecting:
             (text, tone) = ("Connecting to the host…", .inactive)
         case .ready:

@@ -7,7 +7,7 @@ You pick one mode from the menu bar: share your Mac keyboard and mouse with the 
 your Mac. Clipboard and file transfer work between both machines in every mode, also in Off. Single windows pass
 from one machine to the other.
 
-Status: public beta (0.1.0-beta.1)
+Status: public beta (0.4.0-beta.1)
 
 https://github.com/user-attachments/assets/13ec6116-87d8-4d8c-829c-4990e3447503
 
@@ -24,7 +24,8 @@ Diarchy does and what we measured on one pair of test machines. This player uses
     It can open in a window or in full screen, with the sound of the host, in H.264, HEVC or AV1.
 - **Clipboard.** Text (up to 1 MB) and images (up to 20 MB) copied on one machine can be pasted on the other. Items that
   a password manager marks as secret stay on the Mac. One switch in the menu turns clipboard and files off.
-- **File portal.** Drop files on the Mac app to send them to the host over SSH and rsync.
+- **Files by drag and drop.** Drag a file over the edge of the screen and drop it on the other computer. See
+  [Dragging files between both computers](#dragging-files-between-both-computers).
 - **LAN or Tailscale.** Diarchy uses the local network when it can and your Tailscale network otherwise. It finds the
   host again when its LAN address changes.
 - **Virtual display.** The stream can use a display with the size of your Mac. Your windows move to it when you connect
@@ -33,6 +34,32 @@ Diarchy does and what we measured on one pair of test machines. This player uses
 - **Host panel.** The menu shows how the host is doing and opens a terminal on it.
 - **Windows of both computers.** One view shows every window of the Mac and the host; pass any of them to the other
   side. See [Windows of both computers](#windows-of-both-computers).
+
+## Dragging files between both computers
+
+Take a file on one computer, push it over the edge of the screen where the other computer is, without letting go, and
+drop it where you want it: in a folder, a browser page, a chat. It works in both directions, and it is always a copy.
+
+- **With KVM on** the file stays on your pointer while it crosses. If you pushed it against the edge by accident, take it
+  back over the edge.
+- **Let go at the edge itself** and it goes to the `Drop` folder of the other computer: `~/Drop/from-mac` on the host,
+  `~/Drop/from-host` on the Mac. This also happens when a file cannot be carried over, and it works with KVM off. Then,
+  on the host and with its own mouse, drop it on the middle of the edge.
+- While files are on the way, the menu shows how far they are and has a **Stop** button. A notice says when files went
+  to `Drop`, when something was left out and when a transfer failed.
+
+To carry files over the edge, the Mac needs Accessibility for Diarchy (see [Permissions](#permissions)). The host runs a
+small service, `diarchy-files`, that the host installer builds; `diarchy-host probe` says when it cannot.
+
+Limits:
+
+- You cannot drag files into a passed window.
+- Files that a program only promises, such as a picture dragged out of a web page or out of Photos, do not cross.
+- On the Mac, only Finder takes a file that is still arriving. Dropped in a browser or a chat before that, it goes to
+  `~/Drop/from-host` and a notice says so; drag it from there.
+- Symbolic links are left out. Nothing is moved: the original stays.
+- A transfer fails as a whole when the connection is lost or when one of its files cannot be read; drag the files again.
+- One drag carries at most 1000 items and 100 000 files and folders, and the computer that gets them keeps 512 MB free.
 
 ## Windows of both computers
 
@@ -67,7 +94,7 @@ none of them.
 | Permission | Why | Without it |
 |---|---|---|
 | Screen Recording | pictures of Mac windows, and showing them on the host | the view lists Mac windows by icon and application name |
-| Accessibility (since macOS 27.3: System & App Protection Override) | clicking and typing into a Mac window from the host; taking the pointer to a host window | a click only activates the application, and the pointer stays on the Mac |
+| Accessibility (since macOS 27.3: System & App Protection Override) | clicking and typing into a Mac window from the host; taking the pointer to a host window; carrying a dragged file over the edge | a click only activates the application, the pointer stays on the Mac, and a dragged file only reaches the `Drop` folder |
 
 ### What it does not do
 
@@ -90,20 +117,21 @@ flowchart LR
   App["Diarchy (Mac app)"] -->|SSH| Host["diarchy-host (Omarchy)"]
   Host --> LM["Lan Mouse"]
   Host --> SS["Sunshine"]
-  Host --> Portal["File portal"]
+  Host --> Files["diarchy-files"]
   LM -.->|keyboard and mouse| MacLM["Lan Mouse (Mac)"]
   SS -.->|video| ML["Moonlight (Mac)"]
   App --> MacLM
   App --> ML
-  App -->|rsync over SSH| Portal
+  App -->|SSH| Files
 ```
 
 The app runs the `diarchy-host` command on the host over SSH. The host command starts and stops Lan Mouse and
 Sunshine. The Mac keeps its settings in `~/.config/diarchy/diarchy.conf`. The host has no `diarchy.conf`. The app
 never runs commands as root. When a step needs root, it shows the command for you to run.
 
-For windows, the app starts its helper, Diarchy Windows, which runs `diarchy-windows` on the host over two SSH
-sessions: one places the windows, the other carries their pictures and your input. No port is opened.
+For windows and dragged files, the app starts its helper, Diarchy Windows. It runs `diarchy-windows` on the host over
+two SSH sessions, one that places the windows and one that carries their pictures and your input, and reaches
+`diarchy-files` over a third. No port is opened.
 
 ## Requirements
 

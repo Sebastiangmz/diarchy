@@ -29,7 +29,7 @@ private struct Rig {
         for name in doctors { runner.when(name, [], return: ok("\(name) ok\n")) }
         runner.when(
             "diarchy-link", ["status"],
-            return: ok("Diarchy Link: connecting (clipboard: connecting, files: connecting)\n", exit: 1))
+            return: ok("Diarchy Link: connecting (clipboard: connecting)\n", exit: 1))
         runner.when("diarchy-ssh", probeArguments, return: ok(Fixtures.probeFull + "\n"))
     }
 

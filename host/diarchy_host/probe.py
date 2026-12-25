@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Callable, TypeVar
 
-from diarchy_host import gpu, kvmconfig, power, sunshine_ports, wifi
+from diarchy_host import files, gpu, kvmconfig, power, sunshine_ports, wifi
 from diarchy_host.common import (
     UNIT_KVM, UNIT_STREAM_SUNSHINE, AgentError, agent_version, home, resolve_bin, run, unit_active,
     unit_active_system,
@@ -15,7 +15,6 @@ from diarchy_host.platform import PlatformAdapter, PlatformInfo, select_adapter
 from diarchy_host.windows import requirements as windows
 
 KVM_PORT = 4242
-UNIT_FILE_PORTAL = "diarchy-file-portal.service"
 USAGE = "usage: diarchy-host probe [--controller-ip IPv4] [--streaming]"
 DEFAULT_SYS_NET = "/sys/class/net"
 DEFAULT_UINPUT = "/dev/uinput"
@@ -135,18 +134,14 @@ def _lan_mouse_component() -> dict:
     }
 
 
-def _components(windows_check: windows.Check) -> dict:
+def _components(windows_check: windows.Check, files_check: files.Check) -> dict:
     def executable(name: str) -> bool:
         return _guard(lambda: _is_executable(_local_bin(name)), False)
 
-    portal_unit = home() / ".config" / "systemd" / "user" / UNIT_FILE_PORTAL
     return {
         "lan_mouse": _lan_mouse_component(),
         "clipboard": {"installed": executable("diarchy-clipboard-remote")},
-        "file_portal": {
-            "installed": executable("diarchy-file-portal") and _guard(portal_unit.exists, False),
-            "service_active": unit_active(UNIT_FILE_PORTAL),
-        },
+        "files": files_check.component(),
         "sunshine": {
             "installed": executable("sunshine"),
             "service_active": unit_active(UNIT_STREAM_SUNSHINE),
@@ -182,7 +177,7 @@ def _action(action_id: str, severity: str, title: str, reason: str, command: str
 
 
 def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, streaming: bool,
-                      components: dict, windows_check: windows.Check) -> list[dict]:
+                      components: dict, windows_check: windows.Check, files_check: files.Check) -> list[dict]:
     actions: list[dict] = []
     missing = _guard(adapter.missing_packages, [])
     if missing:
@@ -240,7 +235,7 @@ def _required_actions(adapter: PlatformAdapter, controller_ip: str | None, strea
         actions += _gpu_actions()
         if streaming:
             actions += [action for action in (wifi.pin_action(), wifi.power_save_action()) if action is not None]
-    return actions + _windows_actions(adapter, windows_check)
+    return actions + _windows_actions(adapter, windows_check) + _files_actions(adapter, files_check)
 
 
 def _windows_actions(adapter: PlatformAdapter, found: windows.Check) -> list[dict]:
@@ -262,6 +257,25 @@ def _windows_actions(adapter: PlatformAdapter, found: windows.Check) -> list[dic
             f"cat {failed}",
         )]
     return []
+
+
+def _files_actions(adapter: PlatformAdapter, found: files.Check) -> list[dict]:
+    """Recommended only, like those of windows, and whatever keeps windows from working."""
+    actions: list[dict] = []
+    if found.missing:
+        actions.append(_action(
+            "files-packages", "recommended", "Install packages to drag files",
+            "Dragging files between the computers needs these missing packages: " + ", ".join(found.missing) + "."
+            " Install them, then install on the host again.",
+            adapter.install_command(found.missing),
+        ))
+    if found.build_failed:
+        actions.append(_action(
+            "files-build", "recommended", "The file service did not build",
+            "Files cannot be dragged between the computers. The end of the build's output says why.",
+            f"cat {files.build_failure_path()}",
+        ))
+    return actions
 
 
 def _gpu_actions() -> list[dict]:
@@ -294,13 +308,15 @@ def handle(args: list[str]) -> dict:
     adapter = select_adapter()
     info = adapter.detect()
     windows_check = windows.check()
-    components = _components(windows_check)
+    files_check = files.check()
+    components = _components(windows_check, files_check)
     return {
         "agent_version": agent_version(),
         "platform": info.to_dict(),
         "session": {"graphical_session_active": _graphical_session_active(adapter, info)},
         "components": components,
         "kvm": _kvm(),
-        "required_actions": _required_actions(adapter, controller_ip, streaming, components, windows_check)
+        "required_actions": _required_actions(adapter, controller_ip, streaming, components, windows_check,
+                                              files_check)
         if info.supported else [],
     }
