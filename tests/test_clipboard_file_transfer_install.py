@@ -869,11 +869,11 @@ class ClipboardFileTransferInstallTests(unittest.TestCase):
         for relative in (*LEGACY_CLIENT_PROGRAMS, LEGACY_APP):
             self.assertFalse((home / relative).exists(), relative)
         self.assertEqual((home / "Drop" / "from-host" / "kept.txt").read_text(), "kept\n")
-        status = self._link(home, "status")
-        self.assertNotIn("crashed", status)
-        self.assertNotIn("off", status)
-        new_bridge = (self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}" / "pid").read_text().split()[0]
-        self.assertNotEqual(int(new_bridge), old[0].pid)
+        # Not the state: the pasteboard helper that the fake compiler makes ends at once, and the bridge says so.
+        self.assertNotIn("off", self._link(home, "status"))
+        new_bridge = int((self.tmpdir / f"diarchy-clipboard-bridge-{os.getuid()}" / "pid").read_text().split()[0])
+        self.assertNotEqual(new_bridge, old[0].pid)
+        os.kill(new_bridge, 0)
 
     def test_a_portal_left_running_by_a_link_that_is_off_ends_too(self) -> None:
         home = self.tmpdir / "upgrade-portal-only"
