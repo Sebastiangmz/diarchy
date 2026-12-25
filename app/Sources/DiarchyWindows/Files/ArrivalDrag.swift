@@ -201,6 +201,11 @@ private final class ArrivalPromise: NSFilePromiseProvider {
     }
 }
 
+/// AppKit's completion handler, which may be called on any thread but is not marked so.
+private struct PromiseCompletion: @unchecked Sendable {
+    let call: (Error?) -> Void
+}
+
 /// Writes a promised file where the program wants it, once it has arrived.
 private final class PromiseWriter: NSObject, NSFilePromiseProviderDelegate, Sendable {
     private static let queue = OperationQueue()
@@ -231,15 +236,15 @@ private final class PromiseWriter: NSObject, NSFilePromiseProviderDelegate, Send
         _ provider: NSFilePromiseProvider, writePromiseTo destination: URL,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        nonisolated(unsafe) let done = completionHandler
+        let done = PromiseCompletion(call: completionHandler)
         Task { [url, arrives, asked] in
             await asked()
             do {
                 try await arrives()
                 try FileManager.default.copyItem(at: url, to: destination)
-                done(nil)
+                done.call(nil)
             } catch {
-                done(error)
+                done.call(error)
             }
         }
     }
